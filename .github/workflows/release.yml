@@ -1,0 +1,103 @@
+name: Build & Release (Windows + macOS)
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Typecheck, Unit Tests & Web Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  build-desktop:
+    name: Package Electron (${{ matrix.label }})
+    needs: verify
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            label: Windows-x64
+            script: dist:win
+            artifact_name: SubtitleLineBreak-Windows-x64
+            asset_glob: |
+              release/*.exe
+              !release/*__uninstaller*.exe
+          - os: macos-latest
+            label: macOS-arm64-x64
+            script: dist:mac
+            artifact_name: SubtitleLineBreak-macOS
+            asset_glob: |
+              release/*.dmg
+              release/*.zip
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - run: npm ci
+
+      - name: Build & Package (${{ matrix.label }})
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: npm run ${{ matrix.script }}
+
+      - name: Upload Packaged Installers Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: ${{ matrix.asset_glob }}
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: build-desktop
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download All Packaged Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Create / Update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          ls -lh release-assets
+          NOTES="多语种视频字幕断行工作台 ${TAG_NAME} 桌面版安装包：
+          - **Windows (x64)**：\`Setup.exe\` 安装版 & \`Portable.exe\` 免安装绿色便携版
+          - **macOS (Apple Silicon arm64 & Intel x64)**：\`arm64.dmg\` (M1/M2/M3/M4 芯片) & \`x64.dmg\` (Intel 芯片)
+          - 注：macOS 首次打开若提示未公证开发者，可在「访达 (Finder) -> 应用程序」中按住 Control 右键点击「打开」（或在「系统设置 -> 隐私与安全性」点击「仍要打开」）。"
+          if gh release view "$TAG_NAME" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" release-assets/* --repo "$REPO" --clobber
+          else
+            gh release create "$TAG_NAME" release-assets/* --repo "$REPO" --title "字幕断行工作台 ${TAG_NAME}" --notes "$NOTES"
+          fi

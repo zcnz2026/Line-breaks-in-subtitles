@@ -1,0 +1,104 @@
+{
+  "name": "subtitle-linebreak",
+  "version": "1.1.0",
+  "private": true,
+  "type": "module",
+  "main": "electron/main.mjs",
+  "author": "zcnz2026",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/zcnz2026/Line-breaks-in-subtitles.git"
+  },
+  "description": "多语种视频字幕断行工作台 — 独立桌面软件与 CLI 工具（支持 38 语种标尺、句法语料引擎与 Gemini 动态模型密钥池）",
+  "scripts": {
+    "dev": "node server/main.mjs --dev",
+    "start": "npm run build && node server/main.mjs",
+    "electron:start": "npm run build && electron .",
+    "build": "tsc --noEmit && vite build",
+    "dist:win": "npm run build && electron-builder --win --x64 --publish never",
+    "dist:mac": "npm run build && electron-builder --mac --x64 --arm64 --publish never",
+    "break": "tsx src/cli.ts",
+    "agent:export": "tsx src/agent-cli.ts export",
+    "agent:apply": "tsx src/agent-cli.ts apply",
+    "learn": "tsx scripts/train-corpus-model.ts",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@fontsource/geist-sans": "^5.3.0",
+    "@fontsource/jetbrains-mono": "^5.3.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "electron": "^35.2.1",
+    "electron-builder": "^26.0.12",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.3",
+    "vite": "^6.4.6",
+    "vitest": "^3.1.4"
+  },
+  "build": {
+    "appId": "com.zcnz2026.subtitle-linebreak",
+    "productName": "字幕断行工作台",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "server/**/*",
+      "build/icon.png",
+      "package.json"
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "字幕断行工作台",
+      "artifactName": "SubtitleLineBreak-Setup-${version}.${ext}"
+    },
+    "portable": {
+      "artifactName": "SubtitleLineBreak-Portable-${version}.${ext}"
+    },
+    "mac": {
+      "icon": "build/icon.png",
+      "category": "public.app-category.productivity",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
+      ],
+      "artifactName": "SubtitleLineBreak-${version}-macOS-${arch}.${ext}"
+    }
+  }
+}

@@ -1,0 +1,29 @@
+# 密钥、OAuth 2.0 凭据与本地持久化账单/日志（严禁提交）
+.local-secrets/
+*client_secret*.json
+*credentials*.json
+*service_account*.json
+oauth*.json
+token*.json
+usage-stats.json
+usage-stats.json.*
+.env
+.env.*
+!.env.example
+logs/
+*.log
+
+# 本地私有测试稿件与团队内部原始文档（不上传公开仓库）
+学习/
+测试/
+测试输出/
+docs/字幕断行规范/
+
+# 依赖与构建打包产物
+node_modules/
+dist/
+release/
+
+# 操作系统与编辑器临时文件
+.DS_Store
+Thumbs.db
