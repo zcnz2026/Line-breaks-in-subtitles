@@ -84,6 +84,21 @@ function measureRawPixelsOrFallback(text: string, spec: LineBreakLanguageSpec): 
 }
 
 /**
+ * Ensures bundled web fonts (such as Noto Sans Armenian / Noto Sans Georgian) are loaded into
+ * `document.fonts` before offscreen `<canvas>` measures `spec.rulerText` at 12pt Regular.
+ */
+export async function ensureRulerFontReady(spec: LineBreakLanguageSpec): Promise<void> {
+  if (spec.mode !== "ruler") return;
+  if (typeof document === "undefined" || !("fonts" in document)) return;
+  try {
+    const sample = (spec.rulerText || "ABC").slice(0, 24);
+    await document.fonts.load(`normal 400 ${spec.fontSizePt}pt "${spec.fontFamily}"`, sample);
+  } catch {
+    // Fallback gracefully if font face API is unavailable
+  }
+}
+
+/**
  * Creates a unified measurer:
  * - For "char" languages: exact Excel LEN() character count.
  * - For "ruler" languages: measures pixel width at 12pt Regular and normalizes

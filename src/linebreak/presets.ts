@@ -121,8 +121,22 @@ export const LINEBREAK_LANGUAGE_SPECS: LineBreakLanguageSpec[] = [
     notes: "单行 ≤46，双行最多 84；注意句首省音词 's / 't / 'k 与台词句尾省略号规范",
   }),
   charSpec("sw", "斯瓦希里语", ["斯瓦希里", "斯瓦西里", "swahili", "sw"], 2),
-  charSpec("lt", "立陶宛语", ["立陶宛", "立语", "lithuanian", "lt"], 2),
-  charSpec("ht", "克里奥尔语", ["克里奥尔", "海地克里奥尔语", "creole", "kreyol", "ht"], 2),
+  charSpec("lt", "立陶宛语", ["立陶宛", "立语", "lithuanian", "lt"], 2, {
+    fontFamily: "Times New Roman",
+    singleMax: 46,
+    doubleMax: 84,
+    notes: "Times New Roman 12号，不用拼音；单行 46 字符，双行最多 84；双引号「„ “」、单引号「‚ ‘」，破折号「 – 」两侧留空格",
+    customPromptRule:
+      "立陶宛语双引号为「„...“」、单引号为「‚...‘」（“与‘为右闭引号），句中解释性短破折号「 – 」及删节号「[...]」两侧留空格（严禁拆散 [...]）；严禁将前置介词（į, iš, su, be, nuo, iki, po, prie, už, ant, per, pro, apie, pas, tarp, prieš, dėl, pagal）、否定词（ne, nė, nei）或连词（ir, bet, o, ar, arba, kad, jog）留在行尾，优先在逗号、分号、破折号「 – 」或从句连词（kad, jog, nes, kai, kur, kuris, tačiau, todėl）前断行。",
+  }),
+  charSpec("ht", "克里奥尔语", ["克里奥尔", "海地克里奥尔语", "海地语", "creole", "kreyol", "ht"], 2, {
+    fontFamily: "Times New Roman",
+    singleMax: 46,
+    doubleMax: 84,
+    notes: "Times New Roman 12号，不用拼音；单行 46 字符，双行最多 84；一级双引号「«   »」内侧留空格，二级「“ ”」，三级「‘ ’」",
+    customPromptRule:
+      "克里奥尔语一级双引号「« ... »」内侧带空格（严禁把开引号 « 留在行尾或把闭引号 » 孤立在行首），二级引号为「“ ”」、三级为「‘ ’」，删节号为「[…]」；严禁把后置定冠词/复数词（la, lan, a, an, nan, yo，如 chemen an / verite a / moun yo）与前接名词拆开而放到下一行行首；严禁把动词前时态/否定标记及缩略代词（m, w, l, n, y, t, pa, ap, te, ta, pral, fèk，如 M ap / pa t / t ap）留在行尾。",
+  }),
   charSpec("hmn", "苗语（常规稿）", ["苗语", "苗文", "hmong", "hmn"], 2, {
     singleMax: 46,
     doubleMax: 90,
@@ -199,10 +213,13 @@ export const LINEBREAK_LANGUAGE_SPECS: LineBreakLanguageSpec[] = [
     fixedRulerPx: 326,
     notes: "Arial 12号 Regular 尺子；屏尾以逗号、分号结尾的自动去掉，句中保留",
   }),
-  rulerSpec("hy", "亚美尼亚语", ["亚美尼亚", "armenian", "hy"], 3, "Տիրոջ հավատացյալների մեծագույն հույսը Նրա վե", {
-    fixedRulerPx: 376,
-    sentenceEndChars: ["։", "՞", "՜", ".", "?", "!"],
-    notes: "Arial 12号 Regular 尺子，兼容亚美尼亚句号「։」（问号在句中，句点在引号外）",
+  rulerSpec("hy", "亚美尼亚语", ["亚美尼亚", "亚美语", "armenian", "hy"], 3, "Տիրոջ հավատացյալների մեծագույն հույսը Նրա վե", {
+    fontFamily: "Noto Sans Armenian",
+    fixedRulerPx: 352,
+    sentenceEndChars: ["։", "…"],
+    notes: "Noto Sans Armenian 12号 Regular 尺子；问号「՞」与叹号「՜」均在句中单词重音上不会出现在句尾，句点为「։」且置于引号外面",
+    customPromptRule:
+      "亚美尼亚语特殊标点铁律：问号「՞」与感叹号「՜」标在句子中间单词的重音元音上、绝不会出现在结尾（切勿将带 ՞ 或 ՜ 的句中单词误判为句尾而强行断屏）；真正的句末句点为「։」（置于闭引号或括号外面，如 «...»։）；句中单点「. / ․」与「՝」为分号/冒号停顿，属于自然意群切分点；严禁将连词/前置词（և, ու, որ, թե, եթե, երբ, բայց, իսկ, առանց, ըստ）留在行尾，严禁将后置系动词/后置词（է, են, էր, էին, եմ, համար, մասին, հետ, մեջ, վրա）孤立在下一行行首。",
   }),
   rulerSpec("mn", "蒙古语", ["蒙语", "蒙文", "蒙古", "mongolian", "mn"], 3, "Бурханыг гэх хайраасаа болоод чи амьд үлдсэнэ", {
     fontFamily: "Times New Roman",
@@ -217,10 +234,13 @@ export const LINEBREAK_LANGUAGE_SPECS: LineBreakLanguageSpec[] = [
     sentenceEndChars: ["។", "?", "!"],
     notes: "Khmer 12号 Regular 尺子，兼容句号「។」",
   }),
-  rulerSpec("ka", "格鲁吉亚语", ["格鲁吉亚", "乔治亚语", "georgian", "ka"], 3, "უკანასკნელ დღეებში უფალი იესო ხორცშესხმულ", {
+  rulerSpec("ka", "格鲁吉亚语", ["格鲁吉亚", "格语", "乔治亚语", "georgian", "ka"], 3, "უკანასკნელ დღეებში უფალი იესო ხორცშესხმულ", {
     fontFamily: "Noto Sans Georgian",
     fixedRulerPx: 345,
-    notes: "Noto Sans Georgian 12号 Regular 尺子",
+    sentenceEndChars: [".", "?", "!", "…"],
+    notes: "Noto Sans Georgian 12号 Regular 尺子；无大小写区分，双引号「„ “」、单引号「«»」，兼容「?.. / !..」",
+    customPromptRule:
+      "格鲁吉亚语无大小写区分，双引号为「„...“」（注意 “ 为右闭引号）、单引号为「«...»」，兼容三字符问叹省略号「?..」与「!..」；严禁将否定词（არ, ვერ, ნუ, აღარ, ვეღარ）与其后的动词拆开；严禁将连词（და, ან, მაგრამ, ხოლო, რომ, თუ, რათა, რადგან）留在行尾，优先在逗号、分号、破折号或从句连词（რომ, რადგან, როდესაც, რათა, მაგრამ）前自然断行。",
   }),
 ];
 

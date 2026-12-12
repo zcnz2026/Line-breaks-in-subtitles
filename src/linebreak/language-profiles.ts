@@ -100,6 +100,7 @@ const IT_PROFILE: LanguageGrammarProfile = {
   nonFinalWords: setOf([
     "il", "lo", "la", "i", "gli", "le", "un", "uno", "una",
     "di", "a", "ad", "da", "in", "con", "su", "per", "tra", "fra",
+    "lungo", "verso", "contro", "senza", "durante", "mediante", "attraverso", "oltre", "entro", "secondo", "presso",
     "del", "dello", "della", "dei", "degli", "delle",
     "al", "allo", "alla", "ai", "agli", "alle",
     "dal", "dallo", "dalla", "dai", "dagli", "dalle",
@@ -193,13 +194,14 @@ const HT_PROFILE: LanguageGrammarProfile = {
   code: "ht",
   family: "romance",
   nonFinalWords: setOf([
-    "yon", "nan", "sou", "anba", "ak", "avèk", "pou", "san", "depi", "pandan", "ant", "kont", "tankou",
-    "mwen", "ou", "li", "nou", "yo", "pa", "ap", "te", "ta", "pral", "fèk", "trè", "pi",
-    "epi", "ak", "oswa", "men", "paske", "lè", "si", "ke", "ki",
+    "yon", "nan", "sou", "anba", "ak", "avèk", "pou", "san", "depi", "pandan", "ant", "kont", "tankou", "jis", "jiska", "dapre", "devan", "dèyè",
+    "mwen", "ou", "li", "nou", "yo", "m", "w", "l", "n", "y", "t", "k",
+    "pa", "ap", "te", "ta", "pral", "fèk", "poko", "trè", "pi", "chak", "tout", "kèk",
+    "epi", "e", "oswa", "swa", "ni", "men", "paske", "piske", "lè", "si", "ke", "ki",
   ]),
   nonInitialWords: setOf(["la", "lan", "a", "an", "nan", "yo"]), // Haitian postposed definite articles!
-  clauseStarters: setOf(["paske", "lè", "si", "menm", "men", "epi", "oswa", "pou", "san", "pandan", "ke", "ki"]),
-  bareConjBeforeComma: setOf(["epi", "oswa", "men", "paske", "lè", "si"]),
+  clauseStarters: setOf(["paske", "piske", "lè", "si", "menm", "men", "sepandan", "epi", "e", "oswa", "ni", "pou", "san", "pandan", "ke", "ki"]),
+  bareConjBeforeComma: setOf(["epi", "e", "oswa", "men", "paske", "piske", "lè", "si"]),
   elidedProcliticRe: /^(?:m'|w'|l'|n'|y'|t'|k'|p')$/iu,
 };
 
@@ -402,16 +404,17 @@ const LT_PROFILE: LanguageGrammarProfile = {
   code: "lt",
   family: "slavic_baltic",
   nonFinalWords: setOf([
-    "į", "iš", "su", "be", "iki", "po", "prie", "už", "ant", "po", "per", "apie", "pas", "tarp", "prieš", "dėl", "pagal",
+    "į", "iš", "su", "be", "nuo", "iki", "po", "prie", "už", "ant", "per", "pro", "apie", "pas", "tarp", "prieš", "dėl", "pagal", "link", "virš",
     "ne", "nė", "nei", "ir", "ar", "arba", "bet", "o", "kad", "jog", "kai", "jei", "jeigu", "labai",
-    "mano", "tavo", "savo", "mūsų", "jūsų", "jų", "jo", "jos", "šis", "ši", "šie", "tas", "ta", "tie",
+    "mano", "tavo", "savo", "mūsų", "jūsų", "jų", "jo", "jos",
+    "šis", "ši", "šie", "šios", "tas", "ta", "tie", "tos", "visas", "visa", "visi", "kiekvienas", "kiekviena",
   ]),
   nonInitialWords: EMPTY_SET,
   clauseStarters: setOf([
-    "kad", "jog", "nes", "kadangi", "kai", "kada", "kur", "jei", "jeigu", "nors", "kol", "kuris", "kuri", "kurie",
-    "bet", "tačiau", "todėl", "arba", "ar", "ir", "nei",
+    "kad", "jog", "nes", "kadangi", "kai", "kada", "kur", "jei", "jeigu", "nors", "kol", "kuris", "kuri", "kurie", "kurios",
+    "bet", "tačiau", "todėl", "o", "arba", "ar", "ir", "nei",
   ]),
-  bareConjBeforeComma: setOf(["ir", "bet", "ar", "arba"]),
+  bareConjBeforeComma: setOf(["ir", "bet", "o", "ar", "arba", "tačiau"]),
 };
 
 // ============================================================================
@@ -671,19 +674,35 @@ const MN_PROFILE: LanguageGrammarProfile = {
 const HY_PROFILE: LanguageGrammarProfile = {
   code: "hy",
   family: "armenian",
-  nonFinalWords: setOf(["և", "ու", "կամ", "բայց", "իսկ", "սակայն", "որ", "թե", "եթե", "երբ", "որովհետև", "քանի", "ոչ", "չի", "շատ", "այս", "այդ", "այն", "ամեն", "բոլոր"]),
-  nonInitialWords: setOf(["է", "են", "էր", "էին", "եմ", "ես", "ենք", "եք", "համար", "մասին", "հետ", "մեջ", "վրա", "տակ", "առաջ", "հետո"]),
-  clauseStarters: setOf(["որ", "որպեսզի", "որովհետև", "քանի", "երբ", "որտեղ", "եթե", "թեև", "բայց", "իսկ", "սակայն", "կամ", "և", "ու"]),
-  bareConjBeforeComma: setOf(["և", "ու", "կամ", "բայց", "իսկ"]),
+  nonFinalWords: setOf([
+    "և", "ու", "կամ", "բայց", "իսկ", "սակայն", "այլ",
+    "որ", "թե", "եթե", "երբ", "մինչ", "մինչև", "որպեսզի", "որովհետև", "քանի",
+    "ոչ", "մի", "չի", "շատ", "ավելի", "ամենից",
+    "այս", "այդ", "այն", "ամեն", "բոլոր", "յուրաքանչյուր",
+    "առանց", "ըստ", "դեպի", "վասն", "հանուն", "ի", "առ",
+  ]),
+  nonInitialWords: setOf([
+    "է", "են", "էր", "էին", "եմ", "ես", "ենք", "եք",
+    "համար", "մասին", "հետ", "մեջ", "վրա", "տակ", "մոտ", "առաջ", "հետո", "միջև", "փոխարեն", "պատճառով",
+  ]),
+  clauseStarters: setOf(["որ", "որպեսզի", "որովհետև", "քանի", "երբ", "որտեղ", "եթե", "թեև", "բայց", "իսկ", "սակայն", "այլ", "կամ", "և", "ու"]),
+  bareConjBeforeComma: setOf(["և", "ու", "կամ", "բայց", "իսկ", "սակայն"]),
 };
 
 const KA_PROFILE: LanguageGrammarProfile = {
   code: "ka",
   family: "kartvelian",
-  nonFinalWords: setOf(["და", "ან", "მაგრამ", "ხოლო", "თუმცა", "რომ", "რადგან", "როცა", "როდესაც", "თუ", "არ", "ვერ", "ნუ", "ძალიან", "უფრო", "ეს", "ის", "ყველა", "ყოველი"]),
+  nonFinalWords: setOf([
+    "და", "ან", "მაგრამ", "ხოლო", "არამედ", "თუმცა",
+    "რომ", "რადგან", "რათა", "როცა", "როდესაც", "სადაც", "თუ", "თითქოს",
+    "არ", "ვერ", "ნუ", "აღარ", "ვეღარ",
+    "ძალიან", "უფრო", "ყველაზე",
+    "ეს", "ის", "ამ", "იმ", "ასეთი", "ისეთი", "ყველა", "ყოველი", "თითოეული",
+    "ჩემი", "შენი", "მისი", "ჩვენი", "თქვენი", "მათი",
+  ]),
   nonInitialWords: EMPTY_SET,
-  clauseStarters: setOf(["რომ", "რადგან", "რათა", "როცა", "როდესაც", "სადაც", "თუ", "თუმცა", "მაგრამ", "ხოლო", "ან", "და"]),
-  bareConjBeforeComma: setOf(["და", "ან", "მაგრამ", "ხოლო"]),
+  clauseStarters: setOf(["რომ", "რადგან", "რათა", "როცა", "როდესაც", "სადაც", "თუ", "თუმცა", "მაგრამ", "ხოლო", "არამედ", "ან", "და"]),
+  bareConjBeforeComma: setOf(["და", "ან", "მაგრამ", "ხოლო", "არამედ"]),
 };
 
 const JA_PROFILE: LanguageGrammarProfile = {

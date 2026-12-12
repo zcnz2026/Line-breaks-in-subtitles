@@ -70,18 +70,18 @@ export function tokenizeSubtitle(cleanText: string, spec: LineBreakLanguageSpec)
     prelim.push({ text: word, sepAfter: sep ? " " : "" });
   }
 
-  // Bind orphanable French / guillemet / colon / question / exclamation tokens to neighbors
+  // Bind orphanable French / Haitian Creole / Lithuanian / Georgian guillemet, quote, colon, question & exclamation tokens to neighbors
   const merged: SubtitleToken[] = [];
   for (let i = 0; i < prelim.length; i += 1) {
     const cur = prelim[i];
-    if (/^[«“„"¿¡([（]+$/u.test(cur.text) && i + 1 < prelim.length) {
+    if (/^[«“„‚"¿¡([（]+$/u.test(cur.text) && i + 1 < prelim.length) {
       prelim[i + 1] = {
         text: `${cur.text}${cur.sepAfter}${prelim[i + 1].text}`,
         sepAfter: prelim[i + 1].sepAfter,
       };
       continue;
     }
-    if (/^[:;?!»”"')\].…؟।။។։]+$/u.test(cur.text) && merged.length > 0) {
+    if (/^[:;?!»”"“‘')\].…؟।။។։՝․]+$/u.test(cur.text) && merged.length > 0) {
       const prev = merged[merged.length - 1];
       merged[merged.length - 1] = {
         text: `${prev.text}${prev.sepAfter}${cur.text}`,

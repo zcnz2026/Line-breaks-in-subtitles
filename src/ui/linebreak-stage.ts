@@ -374,8 +374,14 @@ export function renderLineBreakStage(
         const isTarget = outCol === plan.outTargetCol;
 
         if (isTarget) {
-          const fillHex = !isSplitInserted && srcCol >= 0 ? srcRow.cellFillRgb[srcCol] : null;
+          const fillHex =
+            srcCol >= 0
+              ? (srcRow.cellFillRgb[srcCol] ?? (srcRow.isGreenHighlight ? "00FF00" : null))
+              : null;
           const styles: string[] = [];
+          if (spec.fontFamily) {
+            styles.push(`font-family:'${spec.fontFamily.replace(/'/g, "")}',var(--font-sans)`);
+          }
           if (fillHex) {
             styles.push(`background-color:#${fillHex}`, `color:#101822`);
           } else if (targetFontHex) {
@@ -383,7 +389,7 @@ export function renderLineBreakStage(
           }
           if (targetBold) styles.push("font-weight:700");
 
-          const canAdjust = Boolean(run) && !srcRow.isGreenHighlight;
+          const canAdjust = Boolean(run);
           const hoverControls = canAdjust
             ? `<span class="gs-hover-tools">
                 <button type="button" class="gs-micro-btn" data-split-row="${srcRow.rowIndex}" data-split-sc="${sIdx}" title="在下方插入新行拆分为两屏">+分屏</button>

@@ -93,7 +93,7 @@ export function classifySubtitleRow(
   return "needs_break";
 }
 
-const ABBREV_RE = /(?<!\p{L})(?:Vol|Vols|Ep|Mr|Mrs|Ms|Dr|Dra|Sr|Sra|Srta|Prof|St|No|EE|pág|págs|núm|vs|etc|cap|art|n)\.\s*$/iu;
+const ABBREV_RE = /(?<!\p{L})(?:Vol|Vols|Ep|Mr|Mrs|Ms|Dr|Dra|Sr|Sra|Srta|Prof|St|No|EE|pág|págs|núm|vs|etc|cap|art|n|Եբր|Ծն|Մատթ|Հովհ|Հայտ|ა\.შ)\.\s*$/iu;
 
 export function findIndependentSentenceSplits(
   tokens: SubtitleToken[],
@@ -110,7 +110,8 @@ export function findIndependentSentenceSplits(
     if (!isThaiDoubleSpace) {
       if (endChars.length === 0) continue;
       if (ABBREV_RE.test(`${prevText} `)) continue;
-      const stripped = prevText.replace(/["”»’')\]」』）]+$/u, "");
+      // Strip closing quotes/brackets & inner spaces before spaced guillemets (e.g. Haitian Creole `vivan! »`, Georgian/Lithuanian `...!“` / `...‘.“`)
+      const stripped = prevText.replace(/[\s"”»“‘’')\]」』）]+$/u, "");
       const endsSentence = endChars.some((ch) => ch && stripped.endsWith(ch));
       if (!endsSentence) continue;
     }
@@ -128,8 +129,9 @@ export function findIndependentSentenceSplits(
 function findMajorClauseSplits(tokens: SubtitleToken[], measurer: SubtitleMeasurer): number[] {
   const splits: number[] = [];
   for (let i = 1; i < tokens.length; i += 1) {
-    const prevText = tokens[i - 1].text.trim().replace(/["”»’')\]」』）]+$/u, "");
-    if (!/[;:：；]$/u.test(prevText)) continue;
+    const prevText = tokens[i - 1].text.trim().replace(/[\s"”»“‘’')\]」』）]+$/u, "");
+    const isArmenianMidStop = measurer.spec.code === "hy" && /[.․՝]$/u.test(prevText);
+    if (!/[;:：；]$/u.test(prevText) && !isArmenianMidStop) continue;
     // Ignore Bible chapter:verse like 11:30 or Vol. 1:
     if (/\d[:：]$/u.test(prevText)) continue;
     const leftStr = renderTokenSlice(tokens, 0, i, null, measurer.spec);

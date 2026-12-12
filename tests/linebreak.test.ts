@@ -60,7 +60,12 @@ import { createSubtitleMeasurer } from "../src/linebreak/measurer";
 import { analyzeSpanishWord, buildRowBreakContext } from "../src/linebreak/es-syntax";
 import { getLanguageGrammarProfile } from "../src/linebreak/language-profiles";
 import { tokenizeSubtitle } from "../src/linebreak/tokenizer";
-import { evaluateAndFinalizePlan, generateTopBreakCandidates, solveOptimalBreakDeterministic } from "../src/linebreak/validator";
+import {
+  evaluateAndFinalizePlan,
+  findIndependentSentenceSplits,
+  generateTopBreakCandidates,
+  solveOptimalBreakDeterministic,
+} from "../src/linebreak/validator";
 import {
   detectLanguageSpecFromText,
   getActiveLineBreakSpecs,
@@ -2508,5 +2513,64 @@ describe("Subtitle Line-Break Engine, Exact Template & Google Sheet IO", () => {
     expect(csv).toContain("gemini-4-hydrogen");
     expect(csv).toContain("gemma4:31b");
     expect(csv).toContain("0.008000");
+  });
+
+  it("verifies #34 Armenian (Noto Sans Armenian ruler), #35 Georgian (Noto Sans Georgian ruler), #36 Lithuanian (46/84), and #37 Haitian Creole (46/84) specs & .docx punctuation rules", async () => {
+    // #34 Armenian: Noto Sans Armenian, ruler mode, mid-word ՞ / ՜ never triggers false sentence split, ։ outside quotes splits sentences
+    const hySpec = resolveLineBreakSpec("亚美尼亚");
+    expect(hySpec.code).toBe("hy");
+    expect(hySpec.mode).toBe("ruler");
+    expect(hySpec.fontFamily).toBe("Noto Sans Armenian");
+    expect(hySpec.rulerText).toBe("Տիրոջ հավատացյալների մեծագույն հույսը Նրա վե");
+    const hyMeasurer = createSubtitleMeasurer(hySpec);
+    expect(hyMeasurer.measure(hySpec.rulerText!)).toBe(46);
+
+    // Mid-sentence word ending with Armenian question mark `՞` (`հիմա՞`) or single-dot semicolon `.` must NOT split as two independent sentences
+    const hyMidQuestion = "Մի՞թե դուք հիմա՞ չգիտեք, որ Աստված մեզ հետ է ամեն օր։";
+    const hyMidTokens = tokenizeSubtitle(hyMidQuestion, hySpec);
+    expect(findIndependentSentenceSplits(hyMidTokens, hyMeasurer)).toEqual([]);
+
+    // Outside-quote Armenian full stop `»։` DOES split two independent sentences
+    const hyTwoSents = "Նա ասաց․ «Ես եմ ճանապարհը և կյանքը»։ Եվ բոլորը հավատացին Նրա խոսքերին։";
+    const hyTwoTokens = tokenizeSubtitle(hyTwoSents, hySpec);
+    expect(findIndependentSentenceSplits(hyTwoTokens, hyMeasurer).length).toBe(1);
+
+    // #35 Georgian: Noto Sans Georgian, ruler mode, „...“ closing U+201C recognized as sentence end, ა.შ. abbreviation protected
+    const kaSpec = resolveLineBreakSpec("格鲁吉亚");
+    expect(kaSpec.code).toBe("ka");
+    expect(kaSpec.mode).toBe("ruler");
+    expect(kaSpec.fontFamily).toBe("Noto Sans Georgian");
+    expect(kaSpec.rulerText).toBe("უკანასკნელ დღეებში უფალი იესო ხორცშესხმულ");
+    const kaMeasurer = createSubtitleMeasurer(kaSpec);
+    expect(kaMeasurer.measure(kaSpec.rulerText!)).toBe(46);
+    const kaTwoSents = "პეტრემ სიხარულით წამოიძახა: „უფალო! შენ აღსდექი!“ და ყველამ გაიხარა ამ დღეს.";
+    expect(findIndependentSentenceSplits(tokenizeSubtitle(kaTwoSents, kaSpec), kaMeasurer).length).toBeGreaterThanOrEqual(1);
+
+    // #36 Lithuanian: Times New Roman, char 46/84, „...“ closing quote & prepositions į/su/iš protected
+    const ltSpec = resolveLineBreakSpec("立陶宛");
+    expect(ltSpec.code).toBe("lt");
+    expect(ltSpec.mode).toBe("char");
+    expect(ltSpec.fontFamily).toBe("Times New Roman");
+    expect(ltSpec.singleMax).toBe(46);
+    expect(ltSpec.doubleMax).toBe(84);
+    expect(getLanguageGrammarProfile("lt").nonFinalWords.has("į")).toBe(true);
+
+    // #37 Haitian Creole: Times New Roman, char 46/84, spaced guillemets « ... » bound to neighbors & postposed articles protected
+    const htSpec = resolveLineBreakSpec("克里奥尔");
+    expect(htSpec.code).toBe("ht");
+    expect(htSpec.mode).toBe("char");
+    expect(htSpec.fontFamily).toBe("Times New Roman");
+    expect(htSpec.singleMax).toBe(46);
+    expect(htSpec.doubleMax).toBe(84);
+    const htText = 'Li te di avèk anpil kè kontan: « Bondye vivan! » epi li te kòmanse chante pou Seyè a.';
+    const htToks = tokenizeSubtitle(htText, htSpec);
+    // Opening « and closing » must never be standalone orphan tokens
+    expect(htToks.some((t) => t.text === "«" || t.text === "»")).toBe(false);
+    expect(htToks.some((t) => t.text === "« Bondye")).toBe(true);
+    expect(htToks.some((t) => t.text === "vivan! »")).toBe(true);
+    const htMeasurer = createSubtitleMeasurer(htSpec);
+    expect(findIndependentSentenceSplits(htToks, htMeasurer).length).toBe(1);
+    expect(getLanguageGrammarProfile("ht").nonInitialWords.has("yo")).toBe(true);
+    expect(getLanguageGrammarProfile("ht").nonFinalWords.has("t")).toBe(true);
   });
 });

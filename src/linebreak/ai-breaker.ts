@@ -1,7 +1,11 @@
 import { GeminiPoolExhaustedError, type GeminiPoolClient } from "../ai/gemini-client";
 import { diagLog } from "../platform/diag-log";
 import { computePlanConfidence, isAgentOverrideSafe, parseBrokenScreensToPlan } from "./agent-review";
-import { createSubtitleMeasurer, type SubtitleMeasurer } from "./measurer";
+import {
+  createSubtitleMeasurer,
+  ensureRulerFontReady,
+  type SubtitleMeasurer,
+} from "./measurer";
 import type {
   ImportedSubtitleSheet,
   LineBreakLanguageSpec,
@@ -547,6 +551,7 @@ export async function runSubtitleLineBreakPipeline(
 ): Promise<SubtitleLineBreakRun> {
   const tStart = Date.now();
   const logTag = options.logLabel || `${sheet.sheetName} · ${langSpec.name}`;
+  await ensureRulerFontReady(langSpec);
   const measurer = createSubtitleMeasurer(langSpec);
   const colMap = sheet.columnMap;
   const results: ProcessedSubtitleRow[] = new Array(sheet.rows.length);

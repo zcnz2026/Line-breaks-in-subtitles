@@ -1,6 +1,6 @@
 {
   "name": "subtitle-linebreak",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "private": true,
   "type": "module",
   "main": "electron/main.mjs",
@@ -26,7 +26,9 @@
   },
   "dependencies": {
     "@fontsource/geist-sans": "^5.3.0",
-    "@fontsource/jetbrains-mono": "^5.3.0"
+    "@fontsource/jetbrains-mono": "^5.3.0",
+    "@fontsource/noto-sans-armenian": "^5.3.1",
+    "@fontsource/noto-sans-georgian": "^5.3.2"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
