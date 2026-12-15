@@ -4,7 +4,12 @@ import {
   endAbortableLineBreakSession,
 } from "./linebreak-batch-runner";
 import { promptSingleSheetSelection } from "./linebreak-sheet-picker-dialog";
-import { getActiveAiModelName, notifyStateChanged, store } from "./state";
+import {
+  getActiveAiModelName,
+  notifyProgressChanged,
+  notifyStateChanged,
+  store,
+} from "./state";
 import {
   LineBreakPausedError,
   runSubtitleLineBreakPipeline,
@@ -297,7 +302,7 @@ export async function executeSubtitleLineBreak(): Promise<void> {
         store.progressPercent =
           total > 0 ? Math.min(95, Math.round(15 + (done / total) * 80)) : 50;
         store.progressText = text;
-        notifyStateChanged();
+        notifyProgressChanged();
       },
     });
 
@@ -408,6 +413,8 @@ export async function syncLineBreakToGoogleSheet(): Promise<void> {
   }
 }
 
+let batchEditPersistTimer: ReturnType<typeof setTimeout> | null = null;
+
 function syncEditedRunBackToBatchItem(): void {
   const wb = store.lineBreak.workbook;
   const run = store.lineBreak.run;
@@ -422,14 +429,22 @@ function syncEditedRunBackToBatchItem(): void {
   if (bItem.status === "completed") {
     bItem.status = "ready_review";
   }
-  void saveBatchItemPreviewBundle(bItem.id, sheet, run);
-  void saveBatchQueueCheckpoint(bQueue);
+  if (batchEditPersistTimer !== null) {
+    clearTimeout(batchEditPersistTimer);
+  }
+  const targetId = bItem.id;
+  batchEditPersistTimer = setTimeout(() => {
+    batchEditPersistTimer = null;
+    void saveBatchItemPreviewBundle(targetId, sheet, run);
+    void saveBatchQueueCheckpoint(bQueue);
+  }, 400);
 }
 
 export function updateLineBreakScreenText(
   sourceRowIndex: number,
   screenIndex: number,
   rawNewText: string,
+  skipNotify = false,
 ): void {
   const run = store.lineBreak.run;
   if (!run) return;
@@ -487,10 +502,16 @@ export function updateLineBreakScreenText(
 
   store.lineBreak.run = summarizeRun(run.sheetName, run.langSpec, run.results);
   syncEditedRunBackToBatchItem();
-  notifyStateChanged();
+  if (!skipNotify) {
+    notifyStateChanged();
+  }
 }
 
-export function splitScreenBelowManual(sourceRowIndex: number, screenIndex: number): void {
+export function splitScreenBelowManual(
+  sourceRowIndex: number,
+  screenIndex: number,
+  skipNotify = false,
+): void {
   const run = store.lineBreak.run;
   if (!run) return;
   const rowRes = run.results[sourceRowIndex];
@@ -531,10 +552,16 @@ export function splitScreenBelowManual(sourceRowIndex: number, screenIndex: numb
   rowRes.reviewNote = "";
   store.lineBreak.run = summarizeRun(run.sheetName, run.langSpec, run.results);
   syncEditedRunBackToBatchItem();
-  notifyStateChanged();
+  if (!skipNotify) {
+    notifyStateChanged();
+  }
 }
 
-export function mergeScreenWithPreviousManual(sourceRowIndex: number, screenIndex: number): void {
+export function mergeScreenWithPreviousManual(
+  sourceRowIndex: number,
+  screenIndex: number,
+  skipNotify = false,
+): void {
   const run = store.lineBreak.run;
   if (!run || screenIndex <= 0) return;
   const rowRes = run.results[sourceRowIndex];
@@ -553,7 +580,9 @@ export function mergeScreenWithPreviousManual(sourceRowIndex: number, screenInde
   rowRes.reviewNote = "";
   store.lineBreak.run = summarizeRun(run.sheetName, run.langSpec, run.results);
   syncEditedRunBackToBatchItem();
-  notifyStateChanged();
+  if (!skipNotify) {
+    notifyStateChanged();
+  }
 }
 
 export function exportLineBreakXlsx(): void {

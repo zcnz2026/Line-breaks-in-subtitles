@@ -89,6 +89,15 @@ export function tokenizeSubtitle(cleanText: string, spec: LineBreakLanguageSpec)
       };
       continue;
     }
+    // Keep mid-sentence spaced dashes (– / —) attached to the end of the preceding word/clause (except Greek where dash leads next segment)
+    if (/^[\u2014\u2013]+$/u.test(cur.text) && merged.length > 0 && spec.code !== "el") {
+      const prev = merged[merged.length - 1];
+      merged[merged.length - 1] = {
+        text: `${prev.text}${prev.sepAfter}${cur.text}`,
+        sepAfter: cur.sepAfter,
+      };
+      continue;
+    }
     merged.push(cur);
   }
   if (merged.length > 0) {

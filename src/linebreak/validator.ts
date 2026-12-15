@@ -93,7 +93,27 @@ export function classifySubtitleRow(
   return "needs_break";
 }
 
-const ABBREV_RE = /(?<!\p{L})(?:Vol|Vols|Ep|Mr|Mrs|Ms|Dr|Dra|Sr|Sra|Srta|Prof|St|No|EE|pág|págs|núm|vs|etc|cap|art|n|Եբր|Ծն|Մատթ|Հովհ|Հայտ|ა\.შ)\.\s*$/iu;
+const ABBREV_RE =
+  /(?<!\p{L})(?:Vol|Vols|Ep|Mr|Mrs|Ms|Dr|Dra|Sr|Sra|Srta|Prof|St|No|Nr|Abs|Mio|Mrd|EE|pág|págs|núm|vs|etc|cap|art|n|г|год|чл|ал|т|св|ул|бр|стр|cca|npr|itd|tj|tzv|bzw|usw|ca|ok|itp|tys|mln|Եբր|Ծն|Մատթ|Հովհ|Հայտ|ა\.შ)\.\s*$/iu;
+
+function isOrdinalNumberDot(leftWordRaw: string, rightWordRaw: string, spec: LineBreakLanguageSpec): boolean {
+  const leftStripped = leftWordRaw.trim().replace(/[\s"”»“‘’')\]」』）]+$/u, "");
+  if (!/\d\.$/u.test(leftStripped)) return false;
+  const rightStripped = (rightWordRaw || "").trim().replace(/^[\s"“«„‚‘'([（]+/u, "");
+  if (!rightStripped) return false;
+  // A lowercase word after "2025." / "10." (e.g. "godine", "decembra", "oktobra", "roku", "éves") is ALWAYS an ordinal continuation, never a new sentence!
+  if (/^\p{Ll}/u.test(rightStripped)) return true;
+  // German/Central-European capitalized month/noun after ordinal date ("10. Oktober", "1. Januar", "20. Jahrhundert")
+  if (
+    (spec.code === "de" || spec.code === "sr" || spec.code === "hr" || spec.code === "hu" || spec.code === "sk") &&
+    /^(?:Januar|Februar|März|April|Mai|Juni|Juli|August|September|Oktober|November|Dezember|Jänner|Jahrhundert)\b/u.test(
+      rightStripped,
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
 
 export function findIndependentSentenceSplits(
   tokens: SubtitleToken[],
@@ -105,11 +125,13 @@ export function findIndependentSentenceSplits(
 
   for (let i = 1; i < tokens.length; i += 1) {
     const prevText = tokens[i - 1].text.trim();
+    const nextText = tokens[i].text.trim();
     const isThaiDoubleSpace = measurer.spec.code === "th" && tokens[i - 1].sepAfter.length >= 2;
 
     if (!isThaiDoubleSpace) {
       if (endChars.length === 0) continue;
       if (ABBREV_RE.test(`${prevText} `)) continue;
+      if (isOrdinalNumberDot(prevText, nextText, measurer.spec)) continue;
       // Strip closing quotes/brackets & inner spaces before spaced guillemets (e.g. Haitian Creole `vivan! »`, Georgian/Lithuanian `...!“` / `...‘.“`)
       const stripped = prevText.replace(/[\s"”»“‘’')\]」』）]+$/u, "");
       const endsSentence = endChars.some((ch) => ch && stripped.endsWith(ch));
@@ -321,9 +343,13 @@ function linguisticBreakBonus(tokens: SubtitleToken[], splitIdx: number, spec: L
     (profile.bareConjBeforeComma.has(leftLower) ||
       (spec.code === "es" && /^(?:es|son|era|eran|fue|fueron)$/u.test(leftLower)));
 
+  const isOrdinalDateContinuation = isOrdinalNumberDot(leftWordRaw, rightWordRaw, spec);
   if (isParentheticalConjComma) {
     // Never strand "y," / "pero," / "and," / "ma," at the end of a line or screen
     score -= 115;
+  } else if (isOrdinalDateContinuation) {
+    // Never break right between an ordinal date/year dot and its unit/month ("2025. @ godine", "10. @ decembra", "10. @ Oktober")
+    score -= 145;
   } else if (!ABBREV_RE.test(`${leftWordRaw} `) && spec.sentenceEndChars.some((c) => c && leftStripped.endsWith(c))) {
     score += 58;
   } else if (/[,;:\u2014\u2013、，；：।။។؟]$/u.test(leftStripped)) {
@@ -757,35 +783,94 @@ function linguisticBreakBonus(tokens: SubtitleToken[], splitIdx: number, spec: L
       spec.code === "es" &&
       /^(?:este|esta|estos|estas|ese|esa|esos|esas|aquel|aquella|aquellos|aquellas)$/u.test(leftLower) &&
       (prevLower === "como" || /^(?:es|son|era|eran|fue|fueron|tiene|tienen|puede|pueden|la|lo|se|no)$/u.test(rightLower));
+    const isDutchVerbZijn =
+      spec.code === "nl" &&
+      leftLower === "zijn" &&
+      (prevLower === "gerust" || profile.clauseStarters.has(rightLower) || rightLower === "zolang");
     if (
       !isSpanishPrepBeforeBookQuote &&
       !isIndonesianPrepBeforeProperTitle &&
       !isSpanishPronominalDem &&
+      !isDutchVerbZijn &&
       (profile.nonFinalWords.has(leftLower) || (leftParts.length === 1 && profile.nonFinalWords.has(leftTailLower)))
     ) {
       score -= 95;
     }
-    if (profile.nonInitialWords.has(rightLower)) {
+    const rightStrippedCase = rightWordRaw.replace(/^[^\p{L}\p{N}]+/gu, "");
+    if (profile.nonInitialWords.has(rightLower) && !/^\p{Lu}/u.test(rightStrippedCase)) {
       score -= 90;
     }
     if (profile.elidedProcliticRe && profile.elidedProcliticRe.test(leftWordRaw)) {
       score -= 110;
     }
 
-    // Per-language sacred church name protection for non-Spanish languages
+    // Per-language sacred church name & tight morphological bindings for non-Spanish languages
     if (spec.code === "it" && ((leftWordRaw === "Chiesa" && rightLower === "di" && nextLower === "dio") || (leftWordRaw === "Dio" && rightWordRaw.startsWith("Onnipotente")))) {
       score -= 115;
     } else if (spec.code === "fr" && ((leftWordRaw === "Église" && rightLower === "de" && nextLower === "dieu") || (leftWordRaw === "Dieu" && rightWordRaw.startsWith("Tout-Puissant")))) {
       score -= 115;
-    } else if (spec.code === "pt" && ((leftWordRaw === "Igreja" && rightLower === "de" && nextLower === "deus") || (leftWordRaw === "Deus" && rightWordRaw.startsWith("Todo-Poderoso")))) {
+    } else if (spec.code === "pt" && ((leftWordRaw === "Igreja" && rightLower === "de" && nextLower === "deus") || (leftWordRaw === "Deus" && rightWordRaw.startsWith("Todo-Poderoso")) || (leftWordRaw === "PC" && rightWordRaw.startsWith("Chinês")))) {
       score -= 115;
     } else if (spec.code === "en" && ((leftWordRaw === "Church" && rightLower === "of" && nextLower === "almighty") || (leftWordRaw === "Almighty" && rightWordRaw.startsWith("God")))) {
+      score -= 115;
+    } else if (
+      spec.code === "nl" &&
+      ((leftWordRaw === "Kerk" && rightLower === "van" && nextLower === "almachtige") ||
+        (leftWordRaw === "Almachtige" && rightWordRaw.startsWith("God")) ||
+        (leftLower === "gerust" && rightLower === "zijn") ||
+        (/^(?:op|aan|uit|af|mee|toe)$/u.test(rightLower) &&
+          (/[,;:.?!]$/u.test(rightWordRaw) || /^(?:om|als|dat|wanneer|zodat|terwijl|omdat|en)$/u.test(nextLower))))
+    ) {
+      score -= 115;
+    } else if (
+      spec.code === "de" &&
+      ((leftWordRaw === "Kirche" && rightLower === "des" && nextLower.startsWith("allmächtigen")) ||
+        (leftWordRaw.startsWith("Allmächtig") && rightWordRaw.startsWith("Gott")) ||
+        (leftWordRaw.startsWith("Kommunistische") && rightWordRaw.startsWith("Partei")))
+    ) {
+      score -= 115;
+    } else if (
+      spec.code === "pl" &&
+      ((/^kości(?:ół|oła|ołowi|ele)$/iu.test(leftLower) && rightWordRaw === "Boga") ||
+        ((leftWordRaw === "Bóg" || leftWordRaw === "Boga") && rightWordRaw.startsWith("Wszechmogąc")))
+    ) {
+      score -= 115;
+    } else if (
+      spec.code === "hu" &&
+      ((leftWordRaw === "Mindenható" && rightWordRaw.startsWith("Isten")) ||
+        (prevLower === "mindenható" && leftWordRaw === "Isten" && rightWordRaw.startsWith("Egyház")) ||
+        (rightLower === "meg" &&
+          tokens
+            .slice(Math.max(0, splitIdx - 4), splitIdx)
+            .some((t) => /^(?:nem|ne|sem|se)$/iu.test(t.text.trim().replace(/^[^\p{L}]+|[^\p{L}]+$/gu, "")))))
+    ) {
+      score -= 115;
+    } else if (
+      spec.code === "bg" &&
+      ((leftWordRaw.startsWith("Църква") && rightLower === "на" && nextLower.startsWith("всемогъщ")) ||
+        (leftWordRaw.startsWith("Всемогъщ") && rightWordRaw.startsWith("Бог")) ||
+        (/(?:йки|ейки|айки)$/u.test(leftLower) && (rightLower === "се" || rightLower === "си")) ||
+        (/^(?:ми|ти|му|си|ѝ)$/u.test(rightLower) &&
+          (/[,;:.?!]$/u.test(rightWordRaw) ||
+            splitIdx + 1 >= tokens.length ||
+            /^(?:и|а|но|или|че|за|от|в|във|на|с|със|към|като|без|преди|след|през)$/u.test(nextLower) ||
+            /(?:та|то|те|ът|ят)$/u.test(leftLower))))
+    ) {
+      score -= 115;
+    } else if (
+      (spec.code === "sr" || spec.code === "hr") &&
+      ((leftWordRaw.startsWith("Crkv") && rightWordRaw.startsWith("Svemoguć")) ||
+        (leftWordRaw.startsWith("Svemoguć") && rightWordRaw.startsWith("Bog")) ||
+        (leftWordRaw === "Pokrajinskog" && rightLower === "odeljenja"))
+    ) {
       score -= 115;
     } else if (
       spec.code === "id" &&
       ((leftWordRaw === "Gereja" && rightWordRaw === "Tuhan" && nextLower === "yang") ||
         (leftWordRaw === "Tuhan" && rightWordRaw === "Yang" && nextLower.startsWith("mahakuasa")) ||
-        (leftWordRaw === "Yang" && rightWordRaw.startsWith("Mahakuasa")))
+        (leftWordRaw === "Yang" && rightWordRaw.startsWith("Mahakuasa")) ||
+        (leftLower === "nyanyikan" && rightLower === "bersama") ||
+        (/^(?:orang|didikan|hal|siapa|apa)$/u.test(leftLower) && rightLower === "yang"))
     ) {
       score -= 115;
     } else if (spec.code === "id") {
@@ -1105,6 +1190,7 @@ function findBestAtInsideRange(
   let bestScore = -1e9;
   let bestValid = false;
   let bestLingScore = -1e9;
+  const phraseCushionCap = measurer.spec.mode === "char" ? measurer.softNoBreakLimit + 1 : measurer.softNoBreakLimit;
 
   for (let k = start + 1; k < end; k += 1) {
     const candidate = renderTokenSlice(tokens, start, end, k, measurer.spec);
@@ -1122,17 +1208,20 @@ function findBestAtInsideRange(
       totalM >= 50 &&
       /[,;:]$/u.test(tokens[k - 1].text.trim()) &&
       /^[¿¡"“«]/u.test(tokens[k].text.trim());
-    const esPunctCushion =
-      (measurer.spec.code === "es" || measurer.spec.code === "id") &&
+    const charPhraseCushion =
+      measurer.spec.mode === "char" &&
+      !measurer.spec.isJapanese &&
       singleCapOverride === undefined &&
-      maxSide <= measurer.softNoBreakLimit &&
-      minSide >= (esVocativeOrQuotePunct ? 12 : 15) &&
-      lingScore >= (maxSide <= 48 && minSide >= 18 ? 16 : 22);
-    const withinCap = (mL <= cap && mR <= cap) || esPunctCushion;
+      totalM <= measurer.doubleLimit &&
+      maxSide <= phraseCushionCap &&
+      minSide >= (esVocativeOrQuotePunct ? 12 : 18) &&
+      lingScore >= (maxSide <= 48 && minSide >= 20 ? 16 : 22);
+    const withinCap = (mL <= cap && mR <= cap) || charPhraseCushion;
     const prevRawK = tokens[k - 1].text.trim();
     const prevStrippedK = prevRawK.replace(/["”»’')\]」』）]+$/u, "");
     const isSentEndK =
       !ABBREV_RE.test(`${prevRawK} `) &&
+      !isOrdinalNumberDot(prevRawK, tokens[k].text.trim(), measurer.spec) &&
       measurer.spec.sentenceEndChars.some((c) => c && prevStrippedK.endsWith(c));
     const isCommaBreakK = /[,;:\u2014\u2013]$/u.test(prevStrippedK);
     const esCommaRatioOk =
@@ -1159,26 +1248,19 @@ function findBestAtInsideRange(
     if (!measurer.spec.isJapanese && !(start === 0 && end === tokens.length) && isSentEndK) {
       score -= 220;
     }
-    // Only dampen a tiny <=15 char 1-screen opener comma when NOT followed by ¿/¡/" and there IS a later true clause/comma break
+    // Across all standard 46/84 alphabet languages, discourage extreme asymmetric 1-screen splits (e.g. 10@40 "Certa manhã,@..." or 45@11 "...@is vervuld.")
+    // when NOT opening direct speech so secondary balanced constituents (22@28, 27@31) win naturally!
     if (
-      measurer.spec.code === "es" &&
-      start === 0 &&
-      end === tokens.length &&
-      mL <= 15 &&
-      mR >= 32 &&
-      prevRawK.endsWith(",") &&
-      !/^[¿¡"“«]/u.test(tokens[k].text.trim())
+      measurer.spec.mode === "char" &&
+      !measurer.spec.isJapanese &&
+      measurer.singleLimit >= 44 &&
+      !isSentEndK
     ) {
-      let hasLaterBreak = false;
-      for (let j = k + 2; j < end; j += 1) {
-        const jPrev = tokens[j - 1].text.trim();
-        const jCur = tokens[j].text.trim().replace(/^[^\p{L}]+|[^\p{L}]+$/gu, "").toLowerCase();
-        if (/[,;:]$/u.test(jPrev) || (/^(?:y|e|o|ni|pero|sino|porque|aunque|cuando|mientras)$/u.test(jCur) && linguisticBreakBonus(tokens, j, measurer.spec) >= 26)) {
-          hasLaterBreak = true;
-          break;
-        }
+      if (mL <= 16 && mR >= 31 && !/^[¿¡"“«„]/u.test(tokens[k].text.trim())) {
+        score -= mL <= 12 && mR >= 35 ? 44 : 32;
+      } else if (mR <= 13 && mL >= 34) {
+        score -= 32;
       }
-      if (hasLaterBreak) score -= 28;
     }
     const idealDiff = mR - mL;
     if (idealDiff >= -4 && idealDiff <= 14) score += 5;
@@ -1186,12 +1268,11 @@ function findBestAtInsideRange(
 
     if (splitsProtectedQuote) score -= 280;
     if (!(mL <= cap && mR <= cap)) {
-      if (esPunctCushion) {
+      if (charPhraseCushion) {
         const isMajorSyntacticCushion =
-          measurer.spec.code === "es" &&
-          ((isCommaBreakK && mL >= 18 && mR >= 18 && maxSide <= 49) ||
-            (maxSide <= 48 && minSide >= 20 && lingScore >= 30));
-        if (mL <= 17 && mR > cap && !/^[¿¡"“«]/u.test(tokens[k].text.trim())) {
+          (isCommaBreakK && mL >= 18 && mR >= 18 && maxSide <= phraseCushionCap) ||
+          (maxSide <= 48 && minSide >= 20 && lingScore >= 30);
+        if (mL <= 17 && mR > cap && !/^[¿¡"“«„]/u.test(tokens[k].text.trim())) {
           score -= 94 + (maxSide - cap) * 6;
         } else if (isMajorSyntacticCushion) {
           score -= 10 + (maxSide - cap) * 6;
@@ -1224,22 +1305,22 @@ function findBestAtInsideRange(
         })()
       : 0;
   const isFullSingleScreen = start === 0 && end === tokens.length;
+  const hasMidSentenceStop = !measurer.spec.isJapanese && findIndependentSentenceSplits(tokens, measurer).length > 0;
   if (
     isFullSingleScreen &&
+    !hasMidSentenceStop &&
     ((totalM <= measurer.softNoBreakLimit &&
-      ((measurer.spec.code === "es" && !bestValid) ||
-        (!hasInternalPunct &&
-          (!bestValid ||
-            (measurer.spec.code === "es" &&
-              ((totalM === 47 && bestMinSide < 18) || (totalM <= 48 && bestLingScore < -5))))))) ||
+      ((measurer.spec.mode === "char" &&
+        (!bestValid || (measurer.singleLimit >= 44 && (bestMinSide < 16 || (totalM <= 48 && bestLingScore < -5))))) ||
+        (measurer.spec.mode !== "char" && !hasInternalPunct && !bestValid))) ||
       (measurer.spec.code === "es" && totalM <= 54 && !bestValid && bestMinSide < 12))
   ) {
     return { atIdx: null, valid: true, score: 18 };
   }
 
-  // If 68..84 screen has no <=46 clean split (e.g. long proper noun / fixed phrase), allow slight 1-3 char single-line cushion
+  // If 68..84 screen has no <=46 clean split (e.g. long proper noun / fixed phrase), allow slight 1-4 char single-line cushion
   if (!bestValid && singleCapOverride === undefined && totalM <= measurer.doubleLimit) {
-    const cushioned = findBestAtInsideRange(tokens, start, end, measurer, measurer.softNoBreakLimit);
+    const cushioned = findBestAtInsideRange(tokens, start, end, measurer, phraseCushionCap);
     if (cushioned.valid && cushioned.atIdx !== null) {
       return { atIdx: cushioned.atIdx, valid: true, score: cushioned.score - 25 };
     }
@@ -1451,8 +1532,19 @@ export function solveOptimalBreakDeterministic(
           ) {
             return { screenEnds: [n], atSplits: [strictOne.atIdx], compactSameScreen: true };
           }
-        } else if (!splitHasComma || minSeg < Math.round(measurer.singleLimit * 0.78)) {
-          return { screenEnds: [n], atSplits: [strictOne.atIdx], compactSameScreen: true };
+        } else {
+          // Across all other 46/84 languages (de, pt, pl, sr, bg, nl, hu, id...):
+          // >84 sentences WITH any internal comma/dash or clean 2-clause split (both >= 24 chars & lingBonus >= 24) MUST split into 2 screens!
+          // Only genuinely indivisible single-clause sentences without internal comma/dash stay on 1 screen.
+          const hasAnyInternalCommaOrDash = /[,，、\u2014\u2013]/u.test(fullText.slice(0, -2));
+          const hasCleanTwoClauseSplit =
+            twoPlan.allValid &&
+            minSeg >= 24 &&
+            splitTok > 0 &&
+            linguisticBreakBonus(tokens, splitTok, measurer.spec) >= 24;
+          if (!hasAnyInternalCommaOrDash && !hasCleanTwoClauseSplit && bothStrict46) {
+            return { screenEnds: [n], atSplits: [strictOne.atIdx], compactSameScreen: true };
+          }
         }
       }
     }
@@ -1930,8 +2022,10 @@ export function evaluateAndFinalizePlan(
     }
   }
 
-  // Guard 2: Compact same-screen (85..91) when both sides <= singleLimit and splitting would be choppy
+  // Guard 2: Compact same-screen (85..91) ONLY in deterministic mode (!effectiveUsedAi).
+  // NEVER collapse an AI-chosen 2-screen split when fullM > doubleLimit (84)!
   if (
+    !effectiveUsedAi &&
     category === "needs_break" &&
     safePlan.screenEnds.length > 1 &&
     fullM > measurer.doubleLimit &&
@@ -1949,16 +2043,12 @@ export function evaluateAndFinalizePlan(
     );
     const split0 = safePlan.screenEnds[0] ?? 0;
     const split0HasComma =
-      split0 > 0 && /[,，、—\u2013]$/u.test(tokens[split0 - 1].text.replace(/["”»’')]+$/u, ""));
-    const allowSpanishIntroComma = measurer.spec.code === "es" && split0HasComma && minSegM >= measurer.minShortScreenWarn;
-    const maxCompactForGuard = measurer.spec.code === "es" ? 89 : measurer.compactSameScreenLimit;
-    const isAdversativeSplit0 =
-      split0HasComma &&
-      split0 < n &&
-      /^(?:pero|sino|aunque|mientras)$/u.test(
-        tokens[split0].text.trim().replace(/^[^\p{L}]+|[^\p{L}]+$/gu, "").toLowerCase(),
-      );
-    if (fullM <= maxCompactForGuard && !isAdversativeSplit0) {
+      split0 > 0 && /[,，、\u2014\u2013]$/u.test(tokens[split0 - 1].text.replace(/["”»’')]+$/u, ""));
+    const allowCompactMerge =
+      measurer.spec.code === "es"
+        ? fullM <= 89 && !(split0HasComma && minSegM >= 15)
+        : !split0HasComma && minSegM < 24;
+    if (allowCompactMerge) {
       const compactOne = findBestAtInsideRange(tokens, 0, n, measurer);
       if (compactOne.valid && compactOne.atIdx !== null) {
         const cand = renderTokenSlice(tokens, 0, n, compactOne.atIdx, measurer.spec);
@@ -1966,18 +2056,7 @@ export function evaluateAndFinalizePlan(
         const bothFitSingle =
           (candMetrics.measuredBeforeAt ?? 999) <= measurer.singleLimit &&
           (candMetrics.measuredAfterAt ?? 999) <= measurer.singleLimit;
-        const bothFitCushioned =
-          (candMetrics.measuredBeforeAt ?? 999) <= 48 &&
-          (candMetrics.measuredAfterAt ?? 999) <= 48 &&
-          linguisticBreakBonus(tokens, compactOne.atIdx, measurer.spec) >= 16;
-        if (
-          !candMetrics.ratioOutOfBounds &&
-          ((!candMetrics.exceedsSingleLimit && bothFitSingle) ||
-            bothFitCushioned ||
-            (!candMetrics.exceedsSingleLimit &&
-              !allowSpanishIntroComma &&
-              minSegM < Math.max(measurer.minShortScreenWarn, Math.round(measurer.singleLimit * 0.72))))
-        ) {
+        if (!candMetrics.ratioOutOfBounds && bothFitSingle) {
           safePlan = {
             screenEnds: [n],
             atSplits: [compactOne.atIdx],
@@ -2033,8 +2112,11 @@ export function evaluateAndFinalizePlan(
     };
   }
 
-  // Soft single-line exception ONLY when 47..49 has no internal punctuation AND no valid semantic '@' break exists (e.g. Line 8 quoted show title)
-  const hasInternalPunctFull = /[,;:?!.\u2014\u2013、，；：।။។؟]/u.test(fullText.slice(0, -2));
+  // Soft single-line exception (47..49): allowed when no mid-sentence full stop exists AND either AI intentionally kept it unbroken
+  // (because breaking would cause ugly <16-char imbalance or rip a phrase) OR deterministic solver chose atIdx === null.
+  const hasMidSentStopForSoft =
+    !measurer.spec.isJapanese &&
+    (findIndependentSentenceSplits(tokens, measurer).length > 0 || findMajorClauseSplits(tokens, measurer).length > 0);
   const bestOneCheck =
     screens.length === 1 && !screens[0].hasAt && fullM > measurer.singleLimit && fullM <= measurer.softNoBreakLimit
       ? findBestAtInsideRange(tokens, 0, n, measurer)
@@ -2045,8 +2127,11 @@ export function evaluateAndFinalizePlan(
     !screens[0].hasAt &&
     fullM > measurer.singleLimit &&
     fullM <= measurer.softNoBreakLimit &&
-    !hasInternalPunctFull &&
-    Boolean(bestOneCheck && bestOneCheck.atIdx === null);
+    !hasMidSentStopForSoft &&
+    (effectiveUsedAi || Boolean(bestOneCheck && bestOneCheck.atIdx === null));
+
+  const phraseCushionCap =
+    measurer.spec.mode === "char" ? measurer.softNoBreakLimit + 1 : measurer.softNoBreakLimit;
 
   const isCompactDouble =
     (Boolean(safePlan.compactSameScreen) || screens.length === 1) &&
@@ -2055,14 +2140,10 @@ export function evaluateAndFinalizePlan(
     fullM > measurer.doubleLimit &&
     fullM <= measurer.compactSameScreenLimit &&
     findIndependentSentenceSplits(tokens, measurer).length === 0 &&
-    (screens[0].measuredBeforeAt ?? 0) <= measurer.singleLimit &&
-    (screens[0].measuredAfterAt ?? 0) <= measurer.singleLimit &&
+    (screens[0].measuredBeforeAt ?? 0) <= (effectiveUsedAi ? phraseCushionCap : measurer.singleLimit) &&
+    (screens[0].measuredAfterAt ?? 0) <= (effectiveUsedAi ? phraseCushionCap : measurer.singleLimit) &&
     (effectiveUsedAi || !screens[0].ratioOutOfBounds);
 
-  // Check if any screen violates hard limits.
-  // CRITICAL: When `effectiveUsedAi === true`, NEVER treat `sc.ratioOutOfBounds` ([0.4, 2.5]) as a hard violation
-  // (AI semantic splits like 8@42 "Por eso,@...", 11@36 "y si actúas@de acuerdo con...", 40@13 "...@de esa manera"
-  // are 100% natural meaning boundaries and must NEVER be overwritten by mechanical equal-length DP!).
   let checkPrev = 0;
   const hasHardViolation = screens.some((sc, idx) => {
     const segStart = checkPrev;
@@ -2072,8 +2153,8 @@ export function evaluateAndFinalizePlan(
     if (isSoftSingle || isCompactDouble) return false;
     const screenMaxTotal =
       sc.hasAt &&
-      (sc.measuredBeforeAt ?? 999) <= measurer.singleLimit + 2 &&
-      (sc.measuredAfterAt ?? 999) <= measurer.singleLimit + 2
+      (sc.measuredBeforeAt ?? 999) <= phraseCushionCap &&
+      (sc.measuredAfterAt ?? 999) <= phraseCushionCap
         ? measurer.compactSameScreenLimit
         : measurer.doubleLimit;
     if (sc.measuredTotal > screenMaxTotal) return true;
@@ -2081,9 +2162,9 @@ export function evaluateAndFinalizePlan(
     if (!sc.hasAt && sc.measuredTotal > measurer.singleLimit) return true;
     if (sc.exceedsSingleLimit) {
       const maxSide = Math.max(sc.measuredBeforeAt ?? 0, sc.measuredAfterAt ?? 0);
-      if (maxSide <= measurer.softNoBreakLimit) {
+      if (maxSide <= phraseCushionCap) {
         if (effectiveUsedAi) {
-          // AI explicitly chose a 47..49 cushion to preserve a proper noun or indivisible phrase -> keep it & annotate Col L!
+          // AI explicitly chose a 47..50 cushion to preserve a proper noun or indivisible phrase -> keep it & annotate Col L!
           return false;
         }
         const strictAlt = findBestAtInsideRange(tokens, segStart, segEnd, measurer);
@@ -2112,7 +2193,7 @@ export function evaluateAndFinalizePlan(
             : measurer.doubleLimit) ||
         sc.ratioOutOfBounds ||
         (!sc.hasAt && sc.measuredTotal > measurer.singleLimit) ||
-        Math.max(sc.measuredBeforeAt ?? 0, sc.measuredAfterAt ?? 0) > measurer.softNoBreakLimit,
+        Math.max(sc.measuredBeforeAt ?? 0, sc.measuredAfterAt ?? 0) > phraseCushionCap,
     );
     if (!stillBad) {
       return finalizeStatus(sourceRowIndex, category, repairedScreens, measurer, fullM, true, false, false);

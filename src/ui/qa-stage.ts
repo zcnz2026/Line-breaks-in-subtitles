@@ -16,6 +16,7 @@ import {
   notifyStateChanged,
   type QaIssueFilter,
   type QaViewMode,
+  schedulePersistWorkbenchPrefs,
   store,
   type TableFontSize,
 } from "./state";
@@ -765,28 +766,86 @@ export function renderQaStage(container: HTMLElement, actions: QaStageActions): 
     });
   });
 
-  container.querySelector<HTMLInputElement>("#qa-search-input")?.addEventListener("input", (e) => {
-    store.qa.searchQuery = (e.target as HTMLInputElement).value;
-    notifyStateChanged();
+  const renderActiveQaBodyHtml = () =>
+    store.qa.report && store.qa.viewMode === "issues"
+      ? renderFlatIssuesTableHtml(store.qa.report, store.qa.filter, store.qa.searchQuery)
+      : renderSpreadsheetPreviewHtml(
+          sheet,
+          store.qa.report,
+          store.qa.filter,
+          store.qa.searchQuery,
+          spec.singleMax,
+          spec.doubleMax,
+        );
+
+  const qaSearchInp = container.querySelector<HTMLInputElement>("#qa-search-input");
+  const qaTableWrap = container.querySelector<HTMLElement>(".table-wrapper");
+  let qaComposing = false;
+  let qaSearchTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const applyQaSearchNow = () => {
+    if (!qaSearchInp || !qaTableWrap) return;
+    store.qa.searchQuery = qaSearchInp.value;
+    qaTableWrap.innerHTML = renderActiveQaBodyHtml();
+    qaTableWrap.scrollTop = 0;
+  };
+
+  qaSearchInp?.addEventListener("compositionstart", () => {
+    qaComposing = true;
+  });
+  qaSearchInp?.addEventListener("compositionend", () => {
+    qaComposing = false;
+    if (qaSearchTimer !== null) clearTimeout(qaSearchTimer);
+    qaSearchTimer = setTimeout(applyQaSearchNow, 60);
+  });
+  qaSearchInp?.addEventListener("input", () => {
+    if (qaComposing) return;
+    if (qaSearchTimer !== null) clearTimeout(qaSearchTimer);
+    qaSearchTimer = setTimeout(applyQaSearchNow, 100);
   });
 
   container.querySelectorAll<HTMLButtonElement>("[data-qa-wrap]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      store.tableWrapMode = btn.dataset.qaWrap === "nowrap" ? "nowrap" : "wrap";
-      notifyStateChanged();
+      const nextWrapMode = btn.dataset.qaWrap === "nowrap" ? "nowrap" : "wrap";
+      if (store.tableWrapMode === nextWrapMode) return;
+      store.tableWrapMode = nextWrapMode;
+      schedulePersistWorkbenchPrefs();
+      container.querySelectorAll<HTMLButtonElement>("[data-qa-wrap]").forEach((b) => {
+        b.setAttribute("aria-pressed", String(b.dataset.qaWrap === nextWrapMode));
+      });
+      const tbl = qaTableWrap?.querySelector<HTMLElement>(".gs-table");
+      if (tbl) {
+        tbl.classList.toggle("is-nowrap", nextWrapMode === "nowrap");
+        tbl.classList.toggle("is-wrap", nextWrapMode === "wrap");
+      } else {
+        notifyStateChanged();
+      }
     });
   });
 
   container.querySelectorAll<HTMLButtonElement>("[data-qa-font]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      store.tableFontSize = btn.dataset.qaFont as TableFontSize;
-      notifyStateChanged();
+      const nextFont = btn.dataset.qaFont as TableFontSize;
+      if (store.tableFontSize === nextFont) return;
+      store.tableFontSize = nextFont;
+      schedulePersistWorkbenchPrefs();
+      container.querySelectorAll<HTMLButtonElement>("[data-qa-font]").forEach((b) => {
+        b.setAttribute("aria-pressed", String(b.dataset.qaFont === nextFont));
+      });
+      const tbl = qaTableWrap?.querySelector<HTMLElement>(".gs-table");
+      if (tbl) {
+        tbl.classList.remove("font-sm", "font-md", "font-lg");
+        tbl.classList.add(`font-${nextFont}`);
+      } else {
+        notifyStateChanged();
+      }
     });
   });
 
-  container.querySelectorAll<HTMLInputElement>("[data-qa-fix-id]").forEach((cb) => {
-    cb.addEventListener("change", () => {
-      actions.onToggleIssueFix(cb.dataset.qaFixId!);
-    });
+  qaTableWrap?.addEventListener("change", (e) => {
+    const cb = (e.target as HTMLElement | null)?.closest<HTMLInputElement>("input[data-qa-fix-id]");
+    if (cb?.dataset.qaFixId) {
+      actions.onToggleIssueFix(cb.dataset.qaFixId);
+    }
   });
 }

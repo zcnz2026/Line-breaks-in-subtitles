@@ -30,45 +30,52 @@ export interface LineBreakBatchStageActions {
   onOpenGeminiSettings: () => void;
 }
 
-function renderStatusCell(item: BatchLineBreakItem): string {
-  switch (item.status) {
-    case "pending_confirm_sheet":
-      return `<span class="settings-status-pill pill-warn">待选 Sheet (${item.availableTabs.length})</span>`;
-    case "queued":
-      return `<span class="settings-status-pill pill-muted">待断行预览</span>`;
-    case "running": {
-      const pct =
-        item.totalAiRows > 0
-          ? Math.max(4, Math.min(99, Math.round((item.doneAiRows / item.totalAiRows) * 100)))
-          : null;
-      const valAttr = pct !== null ? ` value="${pct}"` : "";
-      const label =
-        item.totalAiRows > 0
-          ? `断行中 ${item.doneAiRows}/${item.totalAiRows} (${pct}%)`
-          : "断行预筛/请求中...";
-      return `
-        <div style="display:flex;flex-direction:column;gap:0.25rem">
-          <span class="settings-status-pill pill-info">${esc(label)}</span>
-          <progress class="wb-progress" style="block-size:5px" max="100"${valAttr} aria-label="${esc(item.label)} 断行进度"></progress>
-        </div>`;
+export function renderBatchItemStatusCellHtml(item: BatchLineBreakItem): string {
+  const statusHtml = (() => {
+    switch (item.status) {
+      case "pending_confirm_sheet":
+        return `<span class="settings-status-pill pill-warn">待选 Sheet (${item.availableTabs.length})</span>`;
+      case "queued":
+        return `<span class="settings-status-pill pill-muted">待断行预览</span>`;
+      case "running": {
+        const pct =
+          item.totalAiRows > 0
+            ? Math.max(4, Math.min(99, Math.round((item.doneAiRows / item.totalAiRows) * 100)))
+            : null;
+        const valAttr = pct !== null ? ` value="${pct}"` : "";
+        const label =
+          item.totalAiRows > 0
+            ? `断行中 ${item.doneAiRows}/${item.totalAiRows} (${pct}%)`
+            : "断行预筛/请求中...";
+        return `
+          <div style="display:flex;flex-direction:column;gap:0.25rem">
+            <span class="settings-status-pill pill-info">${esc(label)}</span>
+            <progress class="wb-progress" style="block-size:5px" max="100"${valAttr} aria-label="${esc(item.label)} 断行进度"></progress>
+          </div>`;
+      }
+      case "writing":
+        return `
+          <div style="display:flex;flex-direction:column;gap:0.25rem">
+            <span class="settings-status-pill pill-info">写入云端表格中...</span>
+            <progress class="wb-progress" style="block-size:5px" max="100" aria-label="${esc(item.label)} 写入进度"></progress>
+          </div>`;
+      case "paused_key":
+        return `<span class="settings-status-pill pill-warn" title="${esc(item.errorMessage ?? "")}">已存断点 (${item.doneAiRows}/${item.totalAiRows})</span>`;
+      case "ready_review":
+        return `<span class="settings-status-pill pill-info">预览就绪 · 待确认写入</span>`;
+      case "completed":
+        return item.outputSheetUrl
+          ? `<a href="${esc(item.outputSheetUrl)}" target="_blank" rel="noopener noreferrer" class="settings-status-pill pill-ok" style="text-decoration:none" title="点击在浏览器打开新建的工作表">已写入 ${esc(item.outputSheetTitle || "_已断行")} ↗</a>`
+          : `<span class="settings-status-pill pill-ok">已写入 ${esc(item.outputSheetTitle || "_已断行")}</span>`;
+      case "error":
+        return `<span class="settings-status-pill pill-err" title="${esc(item.errorMessage ?? "")}">异常（悬停看原因）</span>`;
     }
-    case "writing":
-      return `
-        <div style="display:flex;flex-direction:column;gap:0.25rem">
-          <span class="settings-status-pill pill-info">写入云端表格中...</span>
-          <progress class="wb-progress" style="block-size:5px" max="100" aria-label="${esc(item.label)} 写入进度"></progress>
-        </div>`;
-    case "paused_key":
-      return `<span class="settings-status-pill pill-warn" title="${esc(item.errorMessage ?? "")}">已存断点 (${item.doneAiRows}/${item.totalAiRows})</span>`;
-    case "ready_review":
-      return `<span class="settings-status-pill pill-info">预览就绪 · 待确认写入</span>`;
-    case "completed":
-      return item.outputSheetUrl
-        ? `<a href="${esc(item.outputSheetUrl)}" target="_blank" rel="noopener noreferrer" class="settings-status-pill pill-ok" style="text-decoration:none" title="点击在浏览器打开新建的工作表">已写入 ${esc(item.outputSheetTitle || "_已断行")} ↗</a>`
-        : `<span class="settings-status-pill pill-ok">已写入 ${esc(item.outputSheetTitle || "_已断行")}</span>`;
-    case "error":
-      return `<span class="settings-status-pill pill-err" title="${esc(item.errorMessage ?? "")}">异常（悬停看原因）</span>`;
-  }
+  })();
+
+  const errHtml = item.errorMessage
+    ? `<div class="batch-err-subtext" title="${esc(item.errorMessage)}">${esc(item.errorMessage)}</div>`
+    : "";
+  return `${statusHtml}${errHtml}`;
 }
 
 export function renderLineBreakBatchStage(
@@ -137,13 +144,19 @@ export function renderLineBreakBatchStage(
   const totalReviews = queue.items.reduce((s, i) => s + (i.reviewCount || 0), 0);
 
   const allSpecs = getActiveLineBreakSpecs();
-  const renderLangOptions = (selectedCode: string) =>
-    allSpecs
+  const langOptCache = new Map<string, string>();
+  const renderLangOptions = (selectedCode: string) => {
+    const hit = langOptCache.get(selectedCode);
+    if (hit !== undefined) return hit;
+    const html = allSpecs
       .map(
         (s) =>
           `<option value="${esc(s.code)}" ${s.code === selectedCode ? "selected" : ""}>${esc(s.name)} (${s.mode === "char" ? `${s.singleMax}/${s.doubleMax}` : "尺子"})</option>`,
       )
       .join("");
+    langOptCache.set(selectedCode, html);
+    return html;
+  };
 
   const rowsHtml = queue.items
     .map((item) => {
@@ -194,13 +207,8 @@ export function renderLineBreakBatchStage(
             </select>
           </td>
           <td>${sheetCellHtml}</td>
-          <td>
-            ${renderStatusCell(item)}
-            ${
-              item.errorMessage
-                ? `<div class="batch-err-subtext" title="${esc(item.errorMessage)}">${esc(item.errorMessage)}</div>`
-                : ""
-            }
+          <td data-batch-status-cell="${esc(item.id)}">
+            ${renderBatchItemStatusCellHtml(item)}
           </td>
           <td>${reviewCellHtml}</td>
           <td class="batch-actions-td">
@@ -356,23 +364,24 @@ export function renderLineBreakBatchStage(
 
   bindLiveLogDockEvents(container);
 
-  container.querySelectorAll<HTMLSelectElement>(".batch-sel-lang").forEach((sel) => {
-    sel.addEventListener("change", () => {
-      const item = queue.items.find((i) => i.id === sel.dataset.itemId);
+  const tbody = container.querySelector<HTMLElement>("tbody");
+  tbody?.addEventListener("change", (e) => {
+    const target = e.target as HTMLElement | null;
+    if (!target) return;
+    if (target instanceof HTMLSelectElement && target.classList.contains("batch-sel-lang")) {
+      const item = queue.items.find((i) => i.id === target.dataset.itemId);
       if (item) {
-        item.langCode = sel.value;
+        item.langCode = target.value;
         item.langDetected = true;
         void saveBatchQueueCheckpoint(queue);
         notifyStateChanged();
       }
-    });
-  });
-
-  container.querySelectorAll<HTMLSelectElement>(".batch-sel-sheet").forEach((sel) => {
-    sel.addEventListener("change", () => {
-      const item = queue.items.find((i) => i.id === sel.dataset.itemId);
+      return;
+    }
+    if (target instanceof HTMLSelectElement && target.classList.contains("batch-sel-sheet")) {
+      const item = queue.items.find((i) => i.id === target.dataset.itemId);
       if (item) {
-        const chosenId = Number(sel.value);
+        const chosenId = Number(target.value);
         item.selectedSheetId = chosenId;
         const tab = item.availableTabs.find((t) => t.sheetId === chosenId);
         if (tab) item.selectedSheetTitle = tab.title;
@@ -381,46 +390,38 @@ export function renderLineBreakBatchStage(
         void saveBatchQueueCheckpoint(queue);
         notifyStateChanged();
       }
-    });
+    }
   });
 
-  container.querySelectorAll<HTMLButtonElement>(".batch-btn-confirm-one").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const item = queue.items.find((i) => i.id === btn.dataset.itemId);
+  tbody?.addEventListener("click", (e) => {
+    const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>("button[data-item-id]");
+    if (!btn || btn.disabled) return;
+    const id = btn.dataset.itemId;
+    if (!id) return;
+    if (btn.classList.contains("batch-btn-confirm-one")) {
+      const item = queue.items.find((i) => i.id === id);
       if (item) {
         item.needsSheetConfirm = false;
         if (item.status === "pending_confirm_sheet") item.status = "queued";
         void saveBatchQueueCheckpoint(queue);
         notifyStateChanged();
       }
-    });
-  });
-
-  container.querySelectorAll<HTMLButtonElement>(".batch-btn-preview").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const id = btn.dataset.itemId;
-      if (id) actions.onInspectItem(id);
-    });
-  });
-
-  container.querySelectorAll<HTMLButtonElement>(".batch-btn-write-one").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const id = btn.dataset.itemId;
-      if (id) actions.onWriteSingleItem(id);
-    });
-  });
-
-  container.querySelectorAll<HTMLButtonElement>(".batch-btn-xlsx").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const id = btn.dataset.itemId;
-      if (id) actions.onExportItemXlsx(id);
-    });
-  });
-
-  container.querySelectorAll<HTMLButtonElement>(".batch-btn-rerun").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const id = btn.dataset.itemId;
-      if (id) actions.onRunSingleItem(id);
-    });
+      return;
+    }
+    if (btn.classList.contains("batch-btn-preview")) {
+      actions.onInspectItem(id);
+      return;
+    }
+    if (btn.classList.contains("batch-btn-write-one")) {
+      actions.onWriteSingleItem(id);
+      return;
+    }
+    if (btn.classList.contains("batch-btn-xlsx")) {
+      actions.onExportItemXlsx(id);
+      return;
+    }
+    if (btn.classList.contains("batch-btn-rerun")) {
+      actions.onRunSingleItem(id);
+    }
   });
 }

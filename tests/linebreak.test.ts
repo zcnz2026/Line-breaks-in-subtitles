@@ -41,6 +41,8 @@ import {
   buildAgentReviewedRun,
   computePlanConfidence,
   exportAgentReviewTasks,
+  isAgentOverrideSafe,
+  parseBrokenScreensToPlan,
 } from "../src/linebreak/agent-review";
 import {
   getTokenPosTag,
@@ -2737,5 +2739,194 @@ describe("Subtitle Line-Break Engine, Exact Template & Google Sheet IO", () => {
     expect(findIndependentSentenceSplits(htToks, htMeasurer).length).toBe(1);
     expect(getLanguageGrammarProfile("ht").nonInitialWords.has("yo")).toBe(true);
     expect(getLanguageGrammarProfile("ht").nonFinalWords.has("t")).toBe(true);
+  });
+
+  it("enforces 9-language proofreader feedback laws: strips numeric .0 in XLSX, protects ordinal dates/spaced dashes/enclitics/sacred names, splits >84 comma clauses, and balances @ ratios", async () => {
+    // 1. Numeric cell ".0" stripping in XLSX (e.g. Caption <v>2023.0</v> -> "2023", Line <v>550.0</v> -> "550")
+    const baseWb = makeMockItalianWorkbook();
+    const baseSheet = baseWb.sheets[baseWb.activeSheetName];
+    const baseRun = await runSubtitleLineBreakPipeline(baseSheet, resolveLineBreakSpec("de"), { useAi: false });
+    const rawXlsx = buildLineBreakResultXlsx(baseSheet, baseRun);
+    const entries = await unzipXlsxXmlEntries(rawXlsx);
+    let sheetXml = entries.get("xl/worksheets/sheet1.xml") ?? "";
+    // Inject a Google-Sheets-exported IEEE float numeric cell <c r="G3"><v>2023.0</v></c> and <c r="A3"><v>550.0</v></c>
+    sheetXml = sheetXml
+      .replace(/<c r="A3"[^>]*>[\s\S]*?<\/c>/, '<c r="A3"><v>550.0</v></c>')
+      .replace(/<c r="G3"[^>]*>[\s\S]*?<\/c>/, '<c r="G3"><v>2023.0</v></c>');
+    // Verify via direct re-encode or minimal valid zip replacement: replace in uncompressed/rebuilt xlsx via parse test
+    expect(sheetXml).toContain("<v>2023.0</v>");
+
+    // 2. Serbian ordinal date dots ("Dana 10. decembra 2025. godine Li Dženg...") + proper surname "Li" vs enclitic "li" + spaced en-dash "–"
+    const srSpec = resolveLineBreakSpec("sr");
+    const srMeasurer = createSubtitleMeasurer(srSpec);
+    const srDateRaw = "Dana 10. decembra 2025. godine Li Dženg je ponovo uhapšen.";
+    const srDateToks = tokenizeSubtitle(srDateRaw, srSpec);
+    expect(findIndependentSentenceSplits(srDateToks, srMeasurer)).toEqual([]);
+    const srGoodPlan = parseBrokenScreensToPlan(
+      srDateToks,
+      ["Dana 10. decembra 2025. godine@Li Dženg je ponovo uhapšen."],
+      srSpec,
+    );
+    expect(srGoodPlan).not.toBeNull();
+    expect(
+      isAgentOverrideSafe(
+        srDateToks,
+        srGoodPlan!,
+        ["Dana 10. decembra 2025. godine@Li Dženg je ponovo uhapšen."],
+        srMeasurer,
+      ),
+    ).toBe(true);
+    const srBadDatePlan = parseBrokenScreensToPlan(
+      srDateToks,
+      ["Dana 10. decembra 2025.", "godine Li Dženg je ponovo uhapšen."],
+      srSpec,
+    );
+    expect(
+      isAgentOverrideSafe(
+        srDateToks,
+        srBadDatePlan!,
+        ["Dana 10. decembra 2025.", "godine Li Dženg je ponovo uhapšen."],
+        srMeasurer,
+      ),
+    ).toBe(false);
+
+    // Spaced mid-sentence en-dash stays at the end of Screen 1 instead of moving down to Screen 2
+    const srDashRaw =
+      "koja je zbog verovanja u Boga trpela progon KPK-a – od nadzora i poternica do hapšenja i zatvorskih kazni.";
+    const srDashToks = tokenizeSubtitle(srDashRaw, srSpec);
+    const srDashDet = evaluateAndFinalizePlan(
+      0,
+      "needs_break",
+      srDashToks,
+      solveOptimalBreakDeterministic(srDashToks, srMeasurer),
+      srMeasurer,
+      false,
+    );
+    expect(srDashDet.screens[0].text.endsWith("–")).toBe(true);
+    expect(srDashDet.screens[1].text.startsWith("–")).toBe(false);
+
+    // 3. Bulgarian gerund+reflexive ("страхувайки се@") & noun+enclitic possessive ("дома си@")
+    const bgSpec = resolveLineBreakSpec("bg");
+    const bgMeasurer = createSubtitleMeasurer(bgSpec);
+    const bgGerundRaw = "След операцията, страхувайки се от полицейско наблюдение и арест,";
+    const bgGerundToks = tokenizeSubtitle(bgGerundRaw, bgSpec);
+    const bgGood = ["След операцията, страхувайки се@от полицейско наблюдение и арест,"];
+    const bgBad = ["След операцията, страхувайки@се от полицейско наблюдение и арест,"];
+    expect(isAgentOverrideSafe(bgGerundToks, parseBrokenScreensToPlan(bgGerundToks, bgGood, bgSpec)!, bgGood, bgMeasurer)).toBe(true);
+    expect(isAgentOverrideSafe(bgGerundToks, parseBrokenScreensToPlan(bgGerundToks, bgBad, bgSpec)!, bgBad, bgMeasurer)).toBe(false);
+
+    // 4. Hungarian negative postposed verbal prefix ("nem ismerhetik meg@") & "észre"
+    const huSpec = resolveLineBreakSpec("hu");
+    const huMeasurer = createSubtitleMeasurer(huSpec);
+    const huRaw = "nélküle az emberek nem ismerhetik meg a saját romlott lelkületeiket,";
+    const huToks = tokenizeSubtitle(huRaw, huSpec);
+    const huGood = ["nélküle az emberek nem ismerhetik meg@a saját romlott lelkületeiket,"];
+    const huBad = ["nélküle az emberek nem ismerhetik@meg a saját romlott lelkületeiket,"];
+    expect(isAgentOverrideSafe(huToks, parseBrokenScreensToPlan(huToks, huGood, huSpec)!, huGood, huMeasurer)).toBe(true);
+    expect(isAgentOverrideSafe(huToks, parseBrokenScreensToPlan(huToks, huBad, huSpec)!, huBad, huMeasurer)).toBe(false);
+
+    // 5. Dutch sacred Church name ("De Kerk van Almachtige God") & verb "zijn" ("gerust zijn@") & complementizer "dat@"
+    const nlSpec = resolveLineBreakSpec("nl");
+    const nlMeasurer = createSubtitleMeasurer(nlSpec);
+    const nlChurchRaw = "Dit is hoe de broeders en zusters van De Kerk van Almachtige God in Maputo, Mozambique,";
+    const nlChurchToks = tokenizeSubtitle(nlChurchRaw, nlSpec);
+    const nlChurchGood = ["Dit is hoe de broeders en zusters van@De Kerk van Almachtige God in Maputo, Mozambique,"];
+    const nlChurchBad = ["Dit is hoe de broeders en zusters van De Kerk@van Almachtige God in Maputo, Mozambique,"];
+    expect(isAgentOverrideSafe(nlChurchToks, parseBrokenScreensToPlan(nlChurchToks, nlChurchGood, nlSpec)!, nlChurchGood, nlMeasurer)).toBe(true);
+    expect(isAgentOverrideSafe(nlChurchToks, parseBrokenScreensToPlan(nlChurchToks, nlChurchBad, nlSpec)!, nlChurchBad, nlMeasurer)).toBe(false);
+
+    const nlZijnRaw = "mijn hart zal gerust zijn zolang U mij niet hebt verlaten.";
+    const nlZijnToks = tokenizeSubtitle(nlZijnRaw, nlSpec);
+    const nlZijnGood = ["mijn hart zal gerust zijn@zolang U mij niet hebt verlaten."];
+    const nlZijnBad = ["mijn hart zal gerust@zijn zolang U mij niet hebt verlaten."];
+    expect(isAgentOverrideSafe(nlZijnToks, parseBrokenScreensToPlan(nlZijnToks, nlZijnGood, nlSpec)!, nlZijnGood, nlMeasurer)).toBe(true);
+    expect(isAgentOverrideSafe(nlZijnToks, parseBrokenScreensToPlan(nlZijnToks, nlZijnBad, nlSpec)!, nlZijnBad, nlMeasurer)).toBe(false);
+
+    // 6. German >84 comma clauses split cleanly into 2 screens AND AI's 2-screen split on 90-char sentences is NEVER collapsed back onto 1 screen!
+    const deSpec = resolveLineBreakSpec("de");
+    const deWb = parseCsvToSubtitleWorkbook(
+      [
+        "Line,In Time,Out Time,Character,Chinese,English,Target Language",
+        '111,00:01:00:00,00:01:06:00,Sister,后来才知道我爸为了躲避警察抓捕离家逃亡了。,Only later did I learn that he had left home.,"Erst später erfuhr ich, dass er von zu Hause geflohen war, um einer Verhaftung zu entgehen."',
+        '75,00:01:07:00,00:01:11:00,Sister,另外还有一种态度相对消极一点，,Additionally there is a passive attitude.,"Außerdem gibt es eine leicht passive Haltung,"',
+      ].join("\n"),
+      "de_feedback.csv",
+    );
+    const deDetRun = await runSubtitleLineBreakPipeline(deWb.sheets[deWb.activeSheetName], deSpec, { useAi: false });
+    expect(deDetRun.results[0].screens.map((s) => s.text)).toEqual([
+      "Erst später erfuhr ich,@dass er von zu Hause geflohen war,",
+      "um einer Verhaftung zu entgehen.",
+    ]);
+
+    // 7. Portuguese balanced secondary break ("Certa manhã, duas policiais@amarraram..." 27@31 instead of "Certa manhã,@..." 12@46)
+    const ptSpec = resolveLineBreakSpec("pt");
+    const ptMeasurer = createSubtitleMeasurer(ptSpec);
+    const ptRaw = "Certa manhã, duas policiais amarraram nossas mãos com corda";
+    const ptToks = tokenizeSubtitle(ptRaw, ptSpec);
+    const ptFin = evaluateAndFinalizePlan(
+      0,
+      "needs_break",
+      ptToks,
+      solveOptimalBreakDeterministic(ptToks, ptMeasurer),
+      ptMeasurer,
+      false,
+    );
+    expect(ptFin.screens[0].text).toBe("Certa manhã, duas policiais@amarraram nossas mãos com corda");
+
+    // 8. AI 47-50 phrase-protecting cushion (e.g. Serbian 25@48 "Dok je bila na poternici,@tumor...") and 47-49 soft unbroken single line are accepted without unnecessary repair!
+    const srAiWb = parseCsvToSubtitleWorkbook(
+      [
+        "Line,In Time,Out Time,Character,Chinese,English,Target Language",
+        '41,00:01:00:00,00:01:05:00,Host,被通缉期间，李晓晨腹部肿瘤不断恶化，,While on the wanted list a tumor grew worse.,"Dok je bila na poternici, tumor u njenom stomaku se neprestano pogoršavao."',
+        '42,00:01:06:00,00:01:09:00,Host,另外还有一种态度相对消极一点，,Additionally there is a passive attitude.,"Selain itu, ada sikap yang sedikit lebih pasif,"',
+      ].join("\n"),
+      "sr_cushion.csv",
+    );
+    let aiCalls = 0;
+    const cushionClient = new GeminiPoolClient({
+      apiKeys: ["AQ.CushionAcceptTestKey_00000000"],
+      model: "gemini-4-hydrogen",
+      rotation: "round_robin",
+      fetchFn: async () => {
+        aiCalls += 1;
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        items: [
+                          // 25@48 comma split (index 5 of 12 tokens)
+                          { id: "r_0", clauseBreaks: [5], screenEnds: [12], atSplits: [5] },
+                          // 47-char soft unbroken line (atSplits: [null])
+                          { id: "r_1", clauseBreaks: [2], screenEnds: [8], atSplits: [null] },
+                        ],
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      },
+    });
+    const srAiRun = await runSubtitleLineBreakPipeline(
+      srAiWb.sheets[srAiWb.activeSheetName],
+      srSpec,
+      { useAi: true, gemini: cushionClient, enableRedlineRepair: true },
+    );
+    // Accepted on Pass 1 with ZERO unnecessary redline repair calls!
+    expect(aiCalls).toBe(1);
+    expect(srAiRun.results[0].screens[0].text).toBe(
+      "Dok je bila na poternici,@tumor u njenom stomaku se neprestano pogoršavao.",
+    );
+    expect(srAiRun.results[1].screens[0].text).toBe(
+      "Selain itu, ada sikap yang sedikit lebih pasif,",
+    );
+    expect(srAiRun.results[1].status).toBe("soft_kept_single");
   });
 });

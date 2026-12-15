@@ -169,7 +169,9 @@ export function isAgentOverrideSafe(
     if (m.hasAt) {
       const b = m.measuredBeforeAt ?? 0;
       const a = m.measuredAfterAt ?? 0;
-      if (b > measurer.softNoBreakLimit || a > measurer.softNoBreakLimit) return false;
+      // Allow up to softNoBreakLimit + 1 (50 for 46/84 char specs) when '@' protects an intact proper noun or phrase
+      const phraseCushionCap = spec.mode === "char" ? measurer.softNoBreakLimit + 1 : measurer.softNoBreakLimit;
+      if (b > phraseCushionCap || a > phraseCushionCap) return false;
       if (m.measuredTotal > measurer.compactSameScreenLimit) return false;
       const atLeftTok = at !== null && at > 0 ? tokens[at - 1]?.text.trim() ?? "" : "";
       const isPunctuatedAt = /[,;:.?!\u2014\u2013]["”»’')]*$/u.test(atLeftTok);
@@ -208,7 +210,7 @@ export function isAgentOverrideSafe(
     }
 
     // 3. Check no orphan proclitic / broken idiom / parenthetical conjunction at '@' or at screen end
-    const checkBoundary = (bIdx: number | null) => {
+    const checkBoundary = (bIdx: number | null, isScreenSplit = false) => {
       if (bIdx === null || bIdx <= 0 || bIdx >= tokens.length) return true;
       const leftRaw = tokens[bIdx - 1].text.trim();
       const leftStripped = leftRaw.replace(/["”»’')]+$/u, "");
@@ -219,8 +221,20 @@ export function isAgentOverrideSafe(
         bIdx >= 3 ? tokens[bIdx - 3].text.trim().replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "").toLowerCase() : "";
       const rightRaw = tokens[bIdx].text.trim();
       const rightClean = rightRaw.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "").toLowerCase();
+      const nextRaw = bIdx + 1 < tokens.length ? tokens[bIdx + 1].text.trim() : "";
+      const nextClean = nextRaw.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "").toLowerCase();
 
       if (/[,;:.?!\u2014\u2013]$/u.test(leftStripped)) {
+        // Reject splitting an ordinal date/year dot from its following unit/month (e.g. Serbian "2025. || godine", "10. @ decembra", German "10. @ Oktober")
+        if (
+          /\d\.$/u.test(leftStripped) &&
+          (/^(?:godine|god|roku|éves|század|januar|februar|märz|april|mai|juni|juli|august|september|oktober|november|dezember|januara|februara|marta|aprila|maja|juna|jula|avgusta|septembra|oktobra|novembra|decembra|januaru|februaru|martu|aprilu|maju|junu|julu|avgustu|septembru|oktobru|novembru|decembru)/iu.test(
+            rightClean,
+          ) ||
+            ((spec.code === "sr" || spec.code === "hr") && /^\p{Ll}/u.test(rightClean)))
+        ) {
+          return false;
+        }
         // Reject stranding "y," / "pero," / "sino," / "es," at line or screen end
         if (
           leftStripped.endsWith(",") &&
@@ -229,6 +243,111 @@ export function isAgentOverrideSafe(
         ) {
           return false;
         }
+        return true;
+      }
+
+      // Protect sacred Church & Almighty God proper names across standard alphabet languages
+      if (
+        (spec.code === "pt" &&
+          ((leftRaw === "Igreja" && rightClean === "de" && nextClean === "deus") ||
+            (leftRaw === "Deus" && rightRaw.startsWith("Todo-Poderoso")) ||
+            (leftRaw === "PC" && rightRaw.startsWith("Chinês")))) ||
+        (spec.code === "nl" &&
+          (((leftRaw === "Kerk" || (prevClean === "de" && leftClean === "kerk")) && rightClean === "van" && nextClean === "almachtige") ||
+            (leftRaw === "Almachtige" && rightRaw.startsWith("God")) ||
+            (leftClean === "gerust" && rightClean === "zijn"))) ||
+        (spec.code === "de" &&
+          ((leftRaw === "Kirche" && rightClean === "des" && nextClean.startsWith("allmächtigen")) ||
+            (leftRaw.startsWith("Allmächtig") && rightRaw.startsWith("Gott")) ||
+            (leftRaw.startsWith("Kommunistische") && rightRaw.startsWith("Partei")))) ||
+        (spec.code === "pl" &&
+          ((/^kości(?:ół|oła|ołowi|ele)$/iu.test(leftClean) && rightRaw === "Boga" && nextRaw.startsWith("Wszechmogąc")) ||
+            ((leftRaw === "Bóg" || leftRaw === "Boga") && rightRaw.startsWith("Wszechmogąc")))) ||
+        (spec.code === "hu" &&
+          ((leftRaw === "Mindenható" && rightRaw.startsWith("Isten")) ||
+            (prevClean === "mindenható" && leftRaw === "Isten" && rightRaw.startsWith("Egyház")))) ||
+        (spec.code === "bg" &&
+          ((leftRaw.startsWith("Църква") && rightClean === "на" && nextRaw.startsWith("Всемогъщ")) ||
+            (leftRaw.startsWith("Всемогъщ") && rightRaw.startsWith("Бог")))) ||
+        ((spec.code === "sr" || spec.code === "hr") &&
+          ((leftRaw.startsWith("Crkv") && rightRaw.startsWith("Svemoguć")) ||
+            (leftRaw.startsWith("Svemoguć") && rightRaw.startsWith("Bog"))))
+      ) {
+        return false;
+      }
+
+      // Language-specific clitic & particle bindings discovered in proofreader feedback
+      if (spec.code === "es" && isScreenSplit && leftClean === "cuenta" && rightClean === "de" && nextClean === "que") {
+        // Never rip "darse cuenta || de que" across two screens
+        return false;
+      }
+      if (spec.code === "nl") {
+        // Never strand separable verb particle (op/aan/uit/af/mee) onto next line immediately before a clause starter or punctuation ("me @ op om...", "meteen @ op als...")
+        if (
+          /^(?:op|aan|uit|af|mee|toe)$/u.test(rightClean) &&
+          (/[,;:.?!]$/u.test(rightRaw) || /^(?:om|als|dat|wanneer|zodat|terwijl|omdat|en)$/u.test(nextClean))
+        ) {
+          return false;
+        }
+        // Allow Dutch infinitive/copula "zijn@" ("to be", e.g. "mijn hart zal gerust zijn@zolang...") when followed by a clause starter or preceded by modal/adj
+        if (
+          leftClean === "zijn" &&
+          bIdx - prev >= 3 &&
+          (prevClean === "gerust" ||
+            /^(?:zolang|omdat|doordat|zodat|als|wanneer|toen|terwijl|hoewel|voordat|nadat|dat|maar|want|en|of|voor|zonder|in|op|bij|met)$/u.test(
+              rightClean,
+            ))
+        ) {
+          return true;
+        }
+        // Allow Dutch complementizer "dat@" after a matrix verb/pronoun ("Ik besefte dat@...", "Je moet weten dat@...", "Ik dank God dat@...")
+        if (!isScreenSplit && bIdx - prev >= 2 && leftClean === "dat" && prevClean.length >= 2) {
+          return true;
+        }
+        // Allow preposition before long proper name or heavy compound ("van@De Kerk van Almachtige God", "met@de internetverbinding")
+        if (
+          !isScreenSplit &&
+          bIdx - prev >= 2 &&
+          /^(?:van|met|over|in|tot|voor)$/u.test(leftClean) &&
+          ((/^[A-Z„“"‘']/u.test(rightRaw) && /^[A-Z]/u.test(nextRaw)) ||
+            (rightClean === "de" && nextClean.length >= 14) ||
+            rightClean.length >= 15)
+        ) {
+          return true;
+        }
+      }
+      if (spec.code === "hu" && rightClean === "meg") {
+        // In Hungarian negative/modal clauses ("nem ismerhetik meg", "nem szabadulhatnak meg"), postposed verbal prefix "meg" must NOT be split from its verb
+        for (let u = Math.max(prev, bIdx - 4); u < bIdx; u += 1) {
+          const ul = tokens[u].text.trim().replace(/^[^\p{L}]+|[^\p{L}]+$/gu, "").toLowerCase();
+          if (/^(?:nem|ne|sem|se)$/u.test(ul)) return false;
+        }
+      }
+      if (spec.code === "bg") {
+        // Bulgarian gerund + reflexive ("страхувайки се") and noun + enclitic possessive ("съпругата ми", "дома си", "отговорностите си")
+        if (/(?:йки|ейки|айки)$/u.test(leftClean) && (rightClean === "се" || rightClean === "си")) {
+          return false;
+        }
+        if (
+          /^(?:ми|ти|му|си|ѝ)$/u.test(rightClean) &&
+          (/[,;:.?!]$/u.test(rightRaw) ||
+            bIdx + 1 >= tokens.length ||
+            /^(?:и|а|но|или|че|за|от|в|във|на|с|със|към|като|без|преди|след|през)$/u.test(nextClean) ||
+            /(?:та|то|те|ът|ят)$/u.test(leftClean))
+        ) {
+          return false;
+        }
+      }
+
+      // Allow preposition immediately before a quoted or capitalized book/program/Church title ("volumen uno de@\"La Palabra...\"", "Selamat datang di@Kerajaan Tuhan...")
+      if (
+        !isScreenSplit &&
+        bIdx - prev >= 2 &&
+        (/^["«„“‘']/u.test(rightRaw) || (/^\p{Lu}/u.test(rightRaw) && /^\p{Lu}/u.test(nextRaw))) &&
+        ((spec.code === "es" && /^(?:de|a|en)$/u.test(leftClean)) ||
+          (spec.code === "pt" && /^(?:de|a|em)$/u.test(leftClean)) ||
+          (spec.code === "id" && /^(?:di|dari|kepada)$/u.test(leftClean)))
+      ) {
         return true;
       }
 
@@ -316,8 +435,20 @@ export function isAgentOverrideSafe(
       if (spec.code === "id" && leftClean === "bahwa" && prevClean.length >= 2) {
         return true;
       }
+      if (
+        spec.code === "id" &&
+        !isScreenSplit &&
+        bIdx - prev >= 2 &&
+        ((/^(?:dari|dengan|sebagai)$/u.test(leftClean) && prevClean.length >= 3) ||
+          (leftClean === "dan" && (rightClean.length >= 10 || nextClean === "yang")))
+      ) {
+        // Allow Indonesian balanced verb+preposition / conjunction splits ("terbebas dari@...", "berbatasan dengan@...", "melayani sebagai@...", "tunduk dan@mempersembahkan...")
+        return true;
+      }
       if (profile.nonFinalWords.has(leftClean)) return false;
-      if (profile.nonInitialWords.has(rightClean)) {
+      // Enclitic particles / postpositions in nonInitialWords are never capitalized mid-sentence (guards proper surname "Li Dženg" against Serbian enclitic "li"!)
+      const rightStrippedCase = rightRaw.replace(/^[^\p{L}\p{N}]+/gu, "");
+      if (profile.nonInitialWords.has(rightClean) && !/^\p{Lu}/u.test(rightStrippedCase)) {
         return false;
       }
       if (spec.code === "id") {
@@ -330,7 +461,8 @@ export function isAgentOverrideSafe(
         if (
           (leftRaw === "Gereja" && rightRaw === "Tuhan") ||
           (leftRaw === "Tuhan" && rightRaw === "Yang") ||
-          (leftRaw === "Yang" && rightRaw.startsWith("Mahakuasa"))
+          (leftRaw === "Yang" && rightRaw.startsWith("Mahakuasa")) ||
+          (leftClean === "nyanyikan" && rightClean === "bersama")
         ) {
           return false;
         }
@@ -338,8 +470,8 @@ export function isAgentOverrideSafe(
       return true;
     };
 
-    if (!checkBoundary(at)) return false;
-    if (end < tokens.length && !checkBoundary(end)) return false;
+    if (!checkBoundary(at, false)) return false;
+    if (end < tokens.length && !checkBoundary(end, true)) return false;
     prev = end;
   }
   void prev;

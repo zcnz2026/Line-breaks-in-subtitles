@@ -322,9 +322,11 @@ const UK_PROFILE: LanguageGrammarProfile = {
 const BG_PROFILE: LanguageGrammarProfile = {
   code: "bg",
   family: "slavic_baltic",
+  // Note: Bulgarian short possessives (ми, ти, му, й, ѝ, ни, ви, им, си) are post-nominal enclitics ("съпругата ми@", "дома си@")
+  // and reflexive "се" can follow gerunds ("страхувайки се@"), so they must NOT be unconditionally banned in nonFinalWords!
   nonFinalWords: setOf([
     "в", "във", "на", "с", "със", "към", "по", "от", "за", "до", "у", "о", "без", "заради", "при", "над", "под", "пред", "през", "между", "сред", "след", "освен",
-    "не", "ни", "нито", "и", "или", "но", "а", "че", "да", "ще", "се", "си", "ми", "ти", "му", "й", "ни", "ви", "им",
+    "не", "ни", "нито", "и", "или", "но", "а", "че", "да", "ще",
     "мой", "моя", "мои", "твой", "свой", "наш", "ваш", "този", "тази", "това", "тези", "много", "най",
   ]),
   nonInitialWords: setOf(["ли", "бе"]),
@@ -336,18 +338,24 @@ const BG_PROFILE: LanguageGrammarProfile = {
 };
 
 const SR_HR_WORDS = {
+  // Note: Serbian/Croatian Wackernagel 2nd-position clitics (je, sam, si, smo, ste, su, se, bi, mi, ga...) attach to their LEFT host
+  // ("osuđena je@", "ćerka je@", "supruga i ja smo@", "Dijagnostikovano mi je@") — they belong in nonInitial, NOT nonFinal!
   nonFinal: setOf([
     "u", "na", "s", "sa", "k", "ka", "po", "iz", "za", "od", "do", "o", "bez", "radi", "pri", "nad", "pod", "pred", "kroz", "među", "između", "posle", "poslije", "osim",
-    "ne", "ni", "niti", "i", "ili", "ali", "nego", "već", "da", "bi", "ću", "ćeš", "će", "ćemo", "ćete", "sam", "si", "je", "smo", "ste", "su",
-    "se", "mi", "ti", "mu", "joj", "nam", "vam", "im", "ga", "ju",
+    "ne", "ni", "niti", "i", "ili", "a", "pa", "te", "ali", "nego", "već", "da", "kako",
     "moj", "moja", "moje", "tvoj", "svoj", "svoja", "naš", "naša", "vaš", "ovaj", "ova", "ovo", "taj", "ta", "to", "vrlo", "veoma",
   ]),
-  nonInitial: setOf(["li", "je", "sam", "si", "smo", "ste", "su", "ću", "će", "se"]), // Wackernagel 2nd-position clitics!
-  starters: setOf([
-    "da", "jer", "zato", "kada", "kad", "gde", "gdje", "ako", "iako", "dok", "koji", "koja", "koje", "što",
-    "ali", "nego", "već", "međutim", "ili", "i", "niti",
+  nonInitial: setOf([
+    "li", "je", "sam", "si", "smo", "ste", "su",
+    "ću", "ćeš", "će", "ćemo", "ćete",
+    "bih", "bi", "bismo", "biste",
+    "se", "mi", "ti", "mu", "joj", "nam", "vam", "im", "ga", "ju",
   ]),
-  conjComma: setOf(["i", "ali", "ili", "nego", "već"]),
+  starters: setOf([
+    "da", "kako", "jer", "zato", "kada", "kad", "gde", "gdje", "ako", "iako", "dok", "koji", "koja", "koje", "ko", "što",
+    "ali", "nego", "već", "međutim", "ili", "i", "a", "pa", "te", "niti",
+  ]),
+  conjComma: setOf(["i", "a", "pa", "ali", "ili", "nego", "već"]),
 };
 
 const SR_PROFILE: LanguageGrammarProfile = {
@@ -373,15 +381,15 @@ const PL_PROFILE: LanguageGrammarProfile = {
   family: "slavic_baltic",
   nonFinalWords: setOf([
     "w", "we", "z", "ze", "na", "do", "od", "ode", "po", "za", "o", "u", "przy", "dla", "bez", "beze", "przez", "przeze", "nad", "nade", "pod", "pode", "przed", "przede", "między", "wśród", "wobec", "według", "poza", "mimo",
-    "nie", "ani", "i", "oraz", "lub", "albo", "ale", "lecz", "że", "żeby", "aby", "by",
+    "nie", "ani", "i", "a", "oraz", "lub", "albo", "ale", "lecz", "że", "żeby", "aby", "by",
     "mój", "moja", "moje", "twój", "swój", "swoja", "swoje", "nasz", "nasza", "wasz", "ten", "ta", "to", "ci", "te", "bardzo",
   ]),
   nonInitialWords: setOf(["się", "by", "żeby"]),
   clauseStarters: setOf([
     "że", "żeby", "aby", "ponieważ", "bo", "gdyż", "kiedy", "gdy", "gdzie", "jeśli", "jeżeli", "choć", "chociaż", "dopóki",
-    "który", "która", "które", "którzy", "ale", "lecz", "jednak", "więc", "dlatego", "lub", "albo", "i", "oraz", "ani",
+    "który", "która", "które", "którzy", "ale", "lecz", "jednak", "więc", "dlatego", "lub", "albo", "i", "a", "oraz", "ani",
   ]),
-  bareConjBeforeComma: setOf(["i", "oraz", "ale", "lecz", "lub", "albo"]),
+  bareConjBeforeComma: setOf(["i", "a", "oraz", "ale", "lecz", "lub", "albo"]),
 };
 
 const SK_PROFILE: LanguageGrammarProfile = {
@@ -429,7 +437,6 @@ const EL_PROFILE: LanguageGrammarProfile = {
     "ένας", "μια", "μία", "ένα", "ενός", "μιας",
     "σε", "στον", "στην", "στη", "στο", "στους", "στις", "στα",
     "με", "για", "από", "προς", "κατά", "μετά", "παρά", "αντί", "χωρίς", "μέχρι", "ως", "καθώς",
-    "μου", "σου", "του", "της", "μας", "σας", "τους", // Note: before verb = proclitic object; kept cautious
     "δεν", "μη", "μην", "θα", "να", "ας", "πολύ", "πιο",
     "και", "κι", "ή", "αλλά", "μα", "ότι", "πως", "που",
   ]),
@@ -461,14 +468,13 @@ const ID_PROFILE: LanguageGrammarProfile = {
     "apakah", "mengapa", "kenapa", "bagaimana", "kapan", "siapa",
     "tidak", "tak", "tiada", "bukan", "belum", "jangan",
     "akan", "telah", "sudah", "sedang", "masih", "pernah", "harus", "wajib", "perlu", "dapat", "bisa", "ingin", "mau", "hendak", "boleh",
-    "ialah", "merupakan",
     "sangat", "amat", "paling", "lebih", "kurang", "terlalu", "begitu", "cukup", "agak", "makin", "semakin", "kian", "hanya", "cuma", "justru", "bahkan", "malah",
     "para", "kaum", "sang", "si", "seorang", "sebuah", "seekor", "sehelai", "sepotong", "sebutir", "sepucuk", "sekelompok", "sejumlah", "serangkaian",
     "suatu", "setiap", "tiap", "tiap-tiap", "semua", "seluruh", "segala", "segenap", "beberapa", "berbagai", "bermacam", "bermacam-macam",
   ]),
   nonInitialWords: setOf(["pun", "lah", "kah"]),
   clauseStarters: setOf([
-    "yang", "karena", "sebab", "ketika", "saat", "sewaktu", "tatkala", "waktu",
+    "karena", "sebab", "ketika", "saat", "sewaktu", "tatkala", "waktu",
     "jika", "kalau", "bila", "apabila", "meskipun", "walaupun", "biarpun", "padahal", "sedangkan", "sementara",
     "tetapi", "tapi", "namun", "melainkan", "sehingga", "agar", "supaya", "untuk", "demi", "dengan", "tanpa",
     "sebelum", "sesudah", "setelah", "selama", "sejak", "sampai", "hingga", "melalui", "terhadap", "tentang", "seperti", "bagaikan",
@@ -501,15 +507,19 @@ const TL_PROFILE: LanguageGrammarProfile = {
 const HU_PROFILE: LanguageGrammarProfile = {
   code: "hu",
   family: "uralic",
+  // Note: "meg" is commonly a postposed verbal particle in Hungarian negative/modal clauses ("nem ismerhetik meg@", "nem szabadulhatnak meg@")
+  // and must NOT be banned at line end!
   nonFinalWords: setOf([
-    "a", "az", "egy", "és", "s", "meg", "vagy", "de", "hanem", "mert", "hogy", "ha", "amikor", "amíg", "ahogy", "mint",
+    "a", "az", "egy", "és", "s", "vagy", "de", "hanem", "mert", "hogy", "ha", "amikor", "amíg", "ahogy", "mint",
     "nem", "ne", "sem", "se", "nagyon", "igen", "túl", "minden", "sok", "néhány",
     "ez", "az", "ezt", "azt", "ilyen", "olyan",
   ]),
-  // Hungarian uses postpositions (névutók) AFTER the noun!
+  // Hungarian uses postpositions (névutók) AFTER the noun and postposed verbal particles (észre)!
   nonInitialWords: setOf([
-    "alatt", "felett", "fölött", "előtt", "mögött", "mellett", "között", "körül", "után", "előtt", "közben",
-    "miatt", "helyett", "nélkül", "szerint", "által", "iránt", "felé", "ellen", "végett",
+    "alatt", "felett", "fölött", "előtt", "mögött", "mellett", "között", "körül", "után", "közben",
+    "miatt", "miatta", "miattam", "miattuk", "helyett", "nélkül", "nélküle", "nélkülem", "nélküled", "nélkülünk", "nélkülük",
+    "szerint", "által", "iránt", "iránta", "felé", "ellen", "ellenére", "végett", "számára", "részére",
+    "észre",
   ]),
   clauseStarters: setOf([
     "hogy", "mert", "mivel", "amikor", "mikor", "ahol", "amíg", "míg", "ha", "habár", "bár", "noha", "mint",

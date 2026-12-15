@@ -19,33 +19,33 @@ function formatLocalLogTime(iso: string): string {
   }
 }
 
+function renderSingleLogItemHtml(e: DiagLogEntry): string {
+  const lvlCls =
+    e.level === "ERROR"
+      ? "live-log-lvl-error"
+      : e.level === "WARN"
+        ? "live-log-lvl-warn"
+        : "live-log-lvl-info";
+  const detailHtml = e.detail
+    ? `<details class="live-log-detail"><summary>查看详情</summary><pre>${esc(e.detail)}</pre></details>`
+    : "";
+  return `
+    <div class="live-log-item">
+      <div class="live-log-line">
+        <span class="live-log-time">${esc(formatLocalLogTime(e.time))}</span>
+        <span class="live-log-lvl ${lvlCls}">${esc(e.level)}</span>
+        <span class="live-log-msg"><span class="live-log-mod">[${esc(e.module)}]</span>${esc(e.message)}</span>
+      </div>
+      ${detailHtml}
+    </div>`;
+}
+
 function renderLogEntriesInnerHtml(entries: readonly DiagLogEntry[]): string {
   if (entries.length === 0) {
     return `<div class="live-log-empty">暂无运行日志。点击上方「开始断行」或「开始检查」后，此处将实时滚动显示导入解析、规则命中统计、AI 每一批次请求进度、耗时与密钥轮换状态。</div>`;
   }
   const recent = entries.slice(-120);
-  return recent
-    .map((e) => {
-      const lvlCls =
-        e.level === "ERROR"
-          ? "live-log-lvl-error"
-          : e.level === "WARN"
-            ? "live-log-lvl-warn"
-            : "live-log-lvl-info";
-      const detailHtml = e.detail
-        ? `<details class="live-log-detail"><summary>查看详情</summary><pre>${esc(e.detail)}</pre></details>`
-        : "";
-      return `
-        <div class="live-log-item">
-          <div class="live-log-line">
-            <span class="live-log-time">${esc(formatLocalLogTime(e.time))}</span>
-            <span class="live-log-lvl ${lvlCls}">${esc(e.level)}</span>
-            <span class="live-log-msg"><span class="live-log-mod">[${esc(e.module)}]</span>${esc(e.message)}</span>
-          </div>
-          ${detailHtml}
-        </div>`;
-    })
-    .join("");
+  return recent.map(renderSingleLogItemHtml).join("");
 }
 
 export interface LiveProgressBannerOptions {
@@ -123,10 +123,11 @@ export function renderLiveLogDockHtml(): string {
 }
 
 let installedGlobalLogSubscriber = false;
+const lastRenderedEntryByStream = new WeakMap<HTMLElement, DiagLogEntry>();
 
 /**
- * Installs a single lightweight DOM updater on `diagLog` so incoming batch logs immediately
- * stream into `#wb-live-log-stream` and auto-scroll to the bottom without full-table re-renders.
+ * Installs a single lightweight incremental DOM updater on `diagLog` so incoming batch logs
+ * append only newly added `.live-log-item` nodes without re-parsing 120 items on every tick.
  */
 export function ensureGlobalLiveLogDomSync(): void {
   if (installedGlobalLogSubscriber) return;
@@ -147,8 +148,28 @@ export function ensureGlobalLiveLogDomSync(): void {
 
     const streamEl = document.querySelector<HTMLElement>("#wb-live-log-stream");
     if (streamEl) {
-      streamEl.innerHTML = renderLogEntriesInnerHtml(entries);
-      streamEl.scrollTop = streamEl.scrollHeight;
+      if (entries.length === 0) {
+        streamEl.innerHTML = renderLogEntriesInnerHtml(entries);
+        lastRenderedEntryByStream.delete(streamEl);
+        return;
+      }
+      const prevTail = lastRenderedEntryByStream.get(streamEl);
+      const recent = entries.slice(-120);
+      const prevIdx = prevTail ? recent.lastIndexOf(prevTail) : -1;
+      if (prevIdx >= 0 && !streamEl.querySelector(".live-log-empty")) {
+        const delta = recent.slice(prevIdx + 1);
+        if (delta.length > 0) {
+          streamEl.insertAdjacentHTML("beforeend", delta.map(renderSingleLogItemHtml).join(""));
+          while (streamEl.childElementCount > 120) {
+            streamEl.firstElementChild?.remove();
+          }
+          streamEl.scrollTop = streamEl.scrollHeight;
+        }
+      } else {
+        streamEl.innerHTML = renderLogEntriesInnerHtml(entries);
+        streamEl.scrollTop = streamEl.scrollHeight;
+      }
+      lastRenderedEntryByStream.set(streamEl, recent[recent.length - 1]);
     } else {
       const previewEl = document.querySelector<HTMLElement>(".stage-log-latest-preview");
       const latest = entries[entries.length - 1];
@@ -164,6 +185,10 @@ export function bindLiveLogDockEvents(container: HTMLElement): void {
 
   const streamEl = container.querySelector<HTMLElement>("#wb-live-log-stream");
   if (streamEl) {
+    const entries = diagLog.getEntries();
+    if (entries.length > 0) {
+      lastRenderedEntryByStream.set(streamEl, entries[entries.length - 1]);
+    }
     streamEl.scrollTop = streamEl.scrollHeight;
   }
 

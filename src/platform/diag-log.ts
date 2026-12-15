@@ -20,7 +20,12 @@ function formatDetail(detail: unknown): string | undefined {
   }
 }
 
-function notify(): void {
+let notifyFrameId: number | null = null;
+const pendingDiskLines: string[] = [];
+let diskFlushTimer: ReturnType<typeof setTimeout> | null = null;
+
+function flushNotifyNow(): void {
+  notifyFrameId = null;
   for (const fn of listeners) {
     try {
       fn();
@@ -30,21 +35,53 @@ function notify(): void {
   }
 }
 
-function persistToHostDiskLog(entry: DiagLogEntry): void {
+function scheduleNotify(immediate = false): void {
+  if (immediate || typeof window === "undefined" || typeof requestAnimationFrame !== "function") {
+    if (notifyFrameId !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(notifyFrameId);
+      notifyFrameId = null;
+    }
+    flushNotifyNow();
+    return;
+  }
+  if (notifyFrameId === null) {
+    notifyFrameId = requestAnimationFrame(flushNotifyNow);
+  }
+}
+
+function flushPendingDiskLogs(): void {
+  if (diskFlushTimer !== null) {
+    clearTimeout(diskFlushTimer);
+    diskFlushTimer = null;
+  }
+  if (pendingDiskLines.length === 0) return;
+  const batchLines = pendingDiskLines.splice(0, pendingDiskLines.length);
   try {
     if (typeof window === "undefined" || typeof fetch === "undefined") return;
     const token = sessionStorage.getItem("wb_session_token") ?? "";
-    const line = `[${entry.time}][${entry.level}][${entry.module}] ${entry.message}${entry.detail ? ` | ${entry.detail.replace(/\s+/g, " ")}` : ""}`;
     void fetch("/api/append_diag_log", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         "X-Workbench-Token": token,
       },
-      body: JSON.stringify({ line }),
+      body: JSON.stringify({ lines: batchLines }),
     }).catch(() => {});
   } catch {
     // ignore disk log bridge errors
+  }
+}
+
+function persistToHostDiskLog(entry: DiagLogEntry): void {
+  if (typeof window === "undefined" || typeof fetch === "undefined") return;
+  const line = `[${entry.time}][${entry.level}][${entry.module}] ${entry.message}${entry.detail ? ` | ${entry.detail.replace(/\s+/g, " ")}` : ""}`;
+  pendingDiskLines.push(line);
+  if (pendingDiskLines.length >= 40) {
+    flushPendingDiskLogs();
+    return;
+  }
+  if (diskFlushTimer === null) {
+    diskFlushTimer = setTimeout(flushPendingDiskLogs, 400);
   }
 }
 
@@ -61,7 +98,7 @@ function pushEntry(level: DiagLogEntry["level"], module: string, message: string
     entries.splice(0, entries.length - MAX_LOG_ENTRIES);
   }
   persistToHostDiskLog(entry);
-  notify();
+  scheduleNotify();
 }
 
 export const diagLog = {
@@ -88,7 +125,7 @@ export const diagLog = {
   },
   clear(): void {
     entries.length = 0;
-    notify();
+    scheduleNotify(true);
   },
   exportText(): string {
     return entries

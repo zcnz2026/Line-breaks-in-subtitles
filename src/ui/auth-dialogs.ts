@@ -31,7 +31,7 @@ import type {
   KeyRotationStrategy,
 } from "../types/config";
 import { icons } from "./icons";
-import { notifyStateChanged, store } from "./state";
+import { notifyStateChanged, schedulePersistWorkbenchPrefs, store } from "./state";
 
 function esc(s: string): string {
   return (s || "")
@@ -119,6 +119,7 @@ export function mountAuthDialogs(root: HTMLElement): {
   for (const dlg of [oauthDialog, geminiDialog]) {
     dlg.addEventListener("close", () => {
       dlg.returnValue = "";
+      notifyStateChanged();
     });
   }
 
@@ -806,11 +807,11 @@ export function mountAuthDialogs(root: HTMLElement): {
 
     geminiDialog.querySelector("#inp-custom-base-url")?.addEventListener("input", () => {
       syncUiPrefs();
-      notifyStateChanged();
+      schedulePersistWorkbenchPrefs();
     });
     geminiDialog.querySelector("#inp-custom-model-id")?.addEventListener("input", () => {
       syncUiPrefs();
-      notifyStateChanged();
+      schedulePersistWorkbenchPrefs();
     });
     geminiDialog.querySelector("#sel-custom-batch-size")?.addEventListener("change", () => {
       syncUiPrefs();
@@ -1194,7 +1195,6 @@ export function mountAuthDialogs(root: HTMLElement): {
           paidUnlimited: store.geminiPaidUnlimited,
         });
         const reports = await client.testAllKeysIndividually((rep, done, total) => {
-          notifyStateChanged();
           void renderGeminiContent(
             `正在逐个检测全部密钥 (${done} / ${total})：#${rep.index + 1} ${rep.maskedKey} → ${rep.ok ? rep.detail : rep.detail}`,
             !rep.ok,

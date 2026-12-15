@@ -15,6 +15,7 @@ import {
   type LineBreakRowFilter,
   notifyStateChanged,
   saveLineBreakColPrefs,
+  schedulePersistWorkbenchPrefs,
   store,
   type TableFontSize,
 } from "./state";
@@ -32,7 +33,12 @@ function renderSubtitleWithHighlightedAt(text: string): string {
 }
 
 export interface LineBreakStageActions {
-  onEditScreenText: (sourceRowIdx: number, screenIdx: number, newText: string) => void;
+  onEditScreenText: (
+    sourceRowIdx: number,
+    screenIdx: number,
+    newText: string,
+    skipNotify?: boolean,
+  ) => void;
   onSplitScreen: (sourceRowIdx: number, screenIdx: number) => void;
   onMergeScreen: (sourceRowIdx: number, screenIdx: number) => void;
   onRunSingle?: () => void;
@@ -318,173 +324,183 @@ export function renderLineBreakStage(
   });
 
   // Build data rows (Row 3 .. N) with sticky Column 1 (visIdx === 0)
-  const q = lb.searchQuery.trim().toLowerCase();
-  const bodyTrs: string[] = [];
-  let currentExcelRow = headerRows.length + 1;
-  let splitGroupCounter = 0;
+  const buildDataTbodyHtml = (searchRaw: string, activeFilter: LineBreakRowFilter): string => {
+    const activeRun = store.lineBreak.run;
+    const q = searchRaw.trim().toLowerCase();
+    const trs: string[] = [];
+    let currentExcelRow = headerRows.length + 1;
+    let splitGroupCounter = 0;
 
-  for (const srcRow of allRows) {
-    const proc = run?.results[srcRow.rowIndex];
-    const screens = proc?.screens.length
-      ? proc.screens
-      : [{ text: srcRow.rawCells[colMap.targetCol] ?? "" }];
+    for (const srcRow of allRows) {
+      const proc = activeRun?.results[srcRow.rowIndex];
+      const screens = proc?.screens.length
+        ? proc.screens
+        : [{ text: srcRow.rawCells[colMap.targetCol] ?? "" }];
 
-    const rowVisibleByFilter = !proc || matchesFilter(proc, lb.filter);
-    const matchesSearch =
-      !q ||
-      `${srcRow.rawCells.join(" ")} ${screens.map((s) => s.text).join(" ")}`
-        .toLowerCase()
-        .includes(q);
+      const rowVisibleByFilter = !proc || matchesFilter(proc, activeFilter);
+      const matchesSearch =
+        !q ||
+        `${srcRow.rawCells.join(" ")} ${screens.map((s) => s.text).join(" ")}`
+          .toLowerCase()
+          .includes(q);
 
-    const targetBold = Boolean(srcRow.cellBold[colMap.targetCol]);
-    const targetFontHex = srcRow.cellFontRgb?.[colMap.targetCol] ?? null;
-    const isMultiScreenRow = !srcRow.isGreenHighlight && screens.length > 1;
-    const isManualRow = Boolean(proc?.manuallyEdited);
-    const isLatestManualRow = isManualRow && lb.lastManualRowIndex === srcRow.rowIndex;
-    const splitGroupParity = isMultiScreenRow
-      ? ((++splitGroupCounter) % 2 === 1 ? "a" : "b")
-      : null;
+      const targetBold = Boolean(srcRow.cellBold[colMap.targetCol]);
+      const targetFontHex = srcRow.cellFontRgb?.[colMap.targetCol] ?? null;
+      const isMultiScreenRow = !srcRow.isGreenHighlight && screens.length > 1;
+      const isManualRow = Boolean(proc?.manuallyEdited);
+      const isLatestManualRow = isManualRow && store.lineBreak.lastManualRowIndex === srcRow.rowIndex;
+      const splitGroupParity = isMultiScreenRow
+        ? ((++splitGroupCounter) % 2 === 1 ? "a" : "b")
+        : null;
 
-    screens.forEach((sc, sIdx) => {
-      const displayRowNum = currentExcelRow;
-      currentExcelRow += 1;
+      screens.forEach((sc, sIdx) => {
+        const displayRowNum = currentExcelRow;
+        currentExcelRow += 1;
 
-      if (!rowVisibleByFilter || !matchesSearch) return;
+        if (!rowVisibleByFilter || !matchesSearch) return;
 
-      const isSplitInserted = sIdx > 0;
-      const isSplitEnd = isMultiScreenRow && sIdx === screens.length - 1;
-      const isMultiScreenGroup = isMultiScreenRow;
-      const subText = sc.text;
-      const fDisplays = formulaCols
-        ? evalFormulaDisplay(subText, spec.singleMax, spec.doubleMax)
-        : [];
+        const isSplitInserted = sIdx > 0;
+        const isSplitEnd = isMultiScreenRow && sIdx === screens.length - 1;
+        const isMultiScreenGroup = isMultiScreenRow;
+        const subText = sc.text;
+        const fDisplays = formulaCols
+          ? evalFormulaDisplay(subText, spec.singleMax, spec.doubleMax)
+          : [];
 
-      const cellsHtml = visibleOutCols.map((outCol, visIdx) => {
-        const colLet = colIndexToLetters(outCol);
-        const stickyFirstCls = visIdx === 0 ? "gs-sticky-col-first" : "";
-        const fPos = formulaPosMap.get(outCol);
-        if (fPos !== undefined) {
-          const fd = fDisplays[fPos];
-          const bgStyle = fd.cfBg ? `background-color:${fd.cfBg};color:#101822;` : "";
-          const fillCls = fd.cfBg ? "gs-has-fill" : "";
-          return `<td data-col="${colLet}" class="gs-cell gs-cell-center gs-cell-formula ${stickyFirstCls} ${fillCls}" style="${bgStyle}">${esc(fd.val)}</td>`;
-        }
-
-        const srcCol = plan.outToSrcCol[outCol];
-        const isTarget = outCol === plan.outTargetCol;
-
-        if (isTarget) {
-          const fillHex =
-            srcCol >= 0
-              ? (srcRow.cellFillRgb[srcCol] ?? (srcRow.isGreenHighlight ? "00FF00" : null))
-              : null;
-          const styles: string[] = [];
-          if (spec.fontFamily) {
-            styles.push(`font-family:'${spec.fontFamily.replace(/'/g, "")}',var(--font-sans)`);
+        const cellsHtml = visibleOutCols.map((outCol, visIdx) => {
+          const colLet = colIndexToLetters(outCol);
+          const stickyFirstCls = visIdx === 0 ? "gs-sticky-col-first" : "";
+          const fPos = formulaPosMap.get(outCol);
+          if (fPos !== undefined) {
+            const fd = fDisplays[fPos];
+            const bgStyle = fd.cfBg ? `background-color:${fd.cfBg};color:#101822;` : "";
+            const fillCls = fd.cfBg ? "gs-has-fill" : "";
+            return `<td data-col="${colLet}" data-formula-pos="${fPos}" class="gs-cell gs-cell-center gs-cell-formula ${stickyFirstCls} ${fillCls}" style="${bgStyle}">${esc(fd.val)}</td>`;
           }
-          if (fillHex) {
-            styles.push(`background-color:#${fillHex}`, `color:#101822`);
-          } else if (targetFontHex) {
-            styles.push(`color:#${targetFontHex}`);
-          }
-          if (targetBold) styles.push("font-weight:700");
 
-          const canAdjust = Boolean(run);
-          const hoverControls = canAdjust
-            ? `<span class="gs-hover-tools">
-                <button type="button" class="gs-micro-btn" data-split-row="${srcRow.rowIndex}" data-split-sc="${sIdx}" title="在下方插入新行拆分为两屏">+分屏</button>
-                ${
-                  isSplitInserted
-                    ? `<button type="button" class="gs-micro-btn" data-merge-row="${srcRow.rowIndex}" data-merge-sc="${sIdx}" title="合并回上一屏">↑合屏</button>`
-                    : ""
-                }
-              </span>`
-            : "";
+          const srcCol = plan.outToSrcCol[outCol];
+          const isTarget = outCol === plan.outTargetCol;
 
-          const fillCls = fillHex ? "gs-has-fill" : "";
-          const manualCellCls = isManualRow ? "gs-cell-manual-edited" : "";
-          return `
-            <td data-col="${colLet}" class="gs-cell gs-target-td ${stickyFirstCls} ${fillCls} ${manualCellCls}" style="${styles.join(";")}" ${isRtl ? 'dir="rtl"' : ""}>
-              <div
-                class="editable-cell cell-pre lb-subtitle-edit"
-                contenteditable="${run ? "true" : "false"}"
-                spellcheck="false"
-                data-src-row="${srcRow.rowIndex}"
-                data-screen-idx="${sIdx}"
-              >${renderSubtitleWithHighlightedAt(subText)}</div>
-              ${hoverControls}
-            </td>`;
-        }
+          if (isTarget) {
+            const fillHex =
+              srcCol >= 0
+                ? (srcRow.cellFillRgb[srcCol] ?? (srcRow.isGreenHighlight ? "00FF00" : null))
+                : null;
+            const styles: string[] = [];
+            if (spec.fontFamily) {
+              styles.push(`font-family:'${spec.fontFamily.replace(/'/g, "")}',var(--font-sans)`);
+            }
+            if (fillHex) {
+              styles.push(`background-color:#${fillHex}`, `color:#101822`);
+            } else if (targetFontHex) {
+              styles.push(`color:#${targetFontHex}`);
+            }
+            if (targetBold) styles.push("font-weight:700");
 
-        if (outCol === plan.outReviewCol) {
-          const noteVal = !isSplitInserted ? (proc?.reviewNote ?? "") : "";
-          const fillHex = !isSplitInserted && srcRow.isGreenHighlight ? "00FF00" : null;
-          const styles: string[] = [];
-          if (fillHex) {
-            styles.push(`background-color:#${fillHex}`, `color:#101822`);
-          } else if (noteVal) {
-            styles.push("color:#b42318", "font-weight:500");
-          }
-          const fillCls = fillHex ? "gs-has-fill" : "";
-          return `<td data-col="${colLet}" class="gs-cell ${stickyFirstCls} ${fillCls}" style="${styles.join(";")}"><div class="cell-pre">${esc(noteVal)}</div></td>`;
-        }
-
-        const rawVal = !isSplitInserted && srcCol >= 0 ? (srcRow.rawCells[srcCol] ?? "") : "";
-        const displayVal =
-          srcCol === colMap.lineCol ? rawVal.replace(/\.0$/, "") : rawVal;
-        const fillHex = !isSplitInserted && srcCol >= 0 ? srcRow.cellFillRgb[srcCol] : null;
-        const fontHex = !isSplitInserted && srcCol >= 0 ? (srcRow.cellFontRgb?.[srcCol] ?? null) : null;
-        const bold = !isSplitInserted && srcCol >= 0 ? Boolean(srcRow.cellBold[srcCol]) : false;
-
-        const styles: string[] = [];
-        if (fillHex) {
-          styles.push(`background-color:#${fillHex}`, `color:#101822`);
-        } else if (fontHex) {
-          styles.push(`color:#${fontHex}`);
-        }
-        if (bold) styles.push("font-weight:700");
-
-        const centerCls = isCenteredSrcCol(srcCol) ? "gs-cell-center" : "";
-        const fillCls = fillHex ? "gs-has-fill" : "";
-
-        // Enhanced Frozen Col A (Line) visual hierarchy for multi-screen split groups & manual edit tag
-        if (visIdx === 0 && (isMultiScreenGroup || isManualRow)) {
-          const manualTagHtml =
-            isManualRow && !isSplitInserted
-              ? `<span class="lb-manual-badge" title="人工手动调整过断行或分屏">人工</span>`
+            const canAdjust = Boolean(activeRun);
+            const hoverControls = canAdjust
+              ? `<span class="gs-hover-tools">
+                  <button type="button" class="gs-micro-btn" data-split-row="${srcRow.rowIndex}" data-split-sc="${sIdx}" title="在下方插入新行拆分为两屏">+分屏</button>
+                  ${
+                    isSplitInserted
+                      ? `<button type="button" class="gs-micro-btn" data-merge-row="${srcRow.rowIndex}" data-merge-sc="${sIdx}" title="合并回上一屏">↑合屏</button>`
+                      : ""
+                  }
+                </span>`
               : "";
-          if (isMultiScreenGroup) {
-            const innerHtml = !isSplitInserted
-              ? `<div class="lb-line-group-head"><span class="lb-line-num">${esc(displayVal || `#${srcRow.rowIndex + 1}`)}</span><span class="lb-screen-pill">屏1/${screens.length}</span>${manualTagHtml}</div>`
-              : `<div class="lb-line-group-child"><span class="lb-tree-branch">${isSplitEnd ? "└" : "├"}</span><span class="lb-screen-pill lb-screen-pill-cont">屏${sIdx + 1}/${screens.length}</span></div>`;
-            return `<td data-col="${colLet}" class="gs-cell ${stickyFirstCls} ${centerCls} ${fillCls}" style="${styles.join(";")}">${innerHtml}</td>`;
+
+            const fillCls = fillHex ? "gs-has-fill" : "";
+            const manualCellCls = isManualRow ? "gs-cell-manual-edited" : "";
+            return `
+              <td data-col="${colLet}" class="gs-cell gs-target-td ${stickyFirstCls} ${fillCls} ${manualCellCls}" style="${styles.join(";")}" ${isRtl ? 'dir="rtl"' : ""}>
+                <div
+                  class="editable-cell cell-pre lb-subtitle-edit"
+                  contenteditable="${activeRun ? "true" : "false"}"
+                  spellcheck="false"
+                  data-src-row="${srcRow.rowIndex}"
+                  data-screen-idx="${sIdx}"
+                >${renderSubtitleWithHighlightedAt(subText)}</div>
+                ${hoverControls}
+              </td>`;
           }
-          return `<td data-col="${colLet}" class="gs-cell ${stickyFirstCls} ${centerCls} ${fillCls}" style="${styles.join(";")}"><div class="lb-line-group-head"><span class="lb-line-num">${esc(displayVal)}</span>${manualTagHtml}</div></td>`;
+
+          if (outCol === plan.outReviewCol) {
+            const noteVal = !isSplitInserted ? (proc?.reviewNote ?? "") : "";
+            const fillHex = !isSplitInserted && srcRow.isGreenHighlight ? "00FF00" : null;
+            const styles: string[] = [];
+            if (fillHex) {
+              styles.push(`background-color:#${fillHex}`, `color:#101822`);
+            } else if (noteVal) {
+              styles.push("color:#b42318", "font-weight:500");
+            }
+            const fillCls = fillHex ? "gs-has-fill" : "";
+            return `<td data-col="${colLet}" data-review-cell="1" class="gs-cell ${stickyFirstCls} ${fillCls}" style="${styles.join(";")}"><div class="cell-pre">${esc(noteVal)}</div></td>`;
+          }
+
+          const rawVal = !isSplitInserted && srcCol >= 0 ? (srcRow.rawCells[srcCol] ?? "") : "";
+          const displayVal =
+            srcCol === colMap.lineCol ? rawVal.replace(/\.0$/, "") : rawVal;
+          const fillHex = !isSplitInserted && srcCol >= 0 ? srcRow.cellFillRgb[srcCol] : null;
+          const fontHex = !isSplitInserted && srcCol >= 0 ? (srcRow.cellFontRgb?.[srcCol] ?? null) : null;
+          const bold = !isSplitInserted && srcCol >= 0 ? Boolean(srcRow.cellBold[srcCol]) : false;
+
+          const styles: string[] = [];
+          if (fillHex) {
+            styles.push(`background-color:#${fillHex}`, `color:#101822`);
+          } else if (fontHex) {
+            styles.push(`color:#${fontHex}`);
+          }
+          if (bold) styles.push("font-weight:700");
+
+          const centerCls = isCenteredSrcCol(srcCol) ? "gs-cell-center" : "";
+          const fillCls = fillHex ? "gs-has-fill" : "";
+
+          // Enhanced Frozen Col A (Line) visual hierarchy for multi-screen split groups & manual edit tag
+          if (visIdx === 0 && (isMultiScreenGroup || isManualRow)) {
+            const manualTagHtml =
+              isManualRow && !isSplitInserted
+                ? `<span class="lb-manual-badge" title="人工手动调整过断行或分屏">人工</span>`
+                : "";
+            if (isMultiScreenGroup) {
+              const innerHtml = !isSplitInserted
+                ? `<div class="lb-line-group-head"><span class="lb-line-num">${esc(displayVal || `#${srcRow.rowIndex + 1}`)}</span><span class="lb-screen-pill">屏1/${screens.length}</span>${manualTagHtml}</div>`
+                : `<div class="lb-line-group-child"><span class="lb-tree-branch">${isSplitEnd ? "└" : "├"}</span><span class="lb-screen-pill lb-screen-pill-cont">屏${sIdx + 1}/${screens.length}</span></div>`;
+              return `<td data-col="${colLet}" class="gs-cell ${stickyFirstCls} ${centerCls} ${fillCls}" style="${styles.join(";")}">${innerHtml}</td>`;
+            }
+            return `<td data-col="${colLet}" class="gs-cell ${stickyFirstCls} ${centerCls} ${fillCls}" style="${styles.join(";")}"><div class="lb-line-group-head"><span class="lb-line-num">${esc(displayVal)}</span>${manualTagHtml}</div></td>`;
+          }
+
+          return `<td data-col="${colLet}" class="gs-cell ${stickyFirstCls} ${centerCls} ${fillCls}" style="${styles.join(";")}"><div class="cell-pre">${esc(displayVal)}</div></td>`;
+        });
+
+        const rowClasses: string[] = [];
+        if (isMultiScreenGroup && splitGroupParity) {
+          rowClasses.push("gs-split-row", `gs-split-group-${splitGroupParity}`);
+          rowClasses.push(isSplitInserted ? "gs-split-cont" : "gs-split-first");
+          if (!isSplitInserted) rowClasses.push("gs-split-start");
+          if (isSplitEnd) rowClasses.push("gs-split-end");
+        }
+        if (isManualRow) {
+          rowClasses.push("gs-row-manual");
+          if (isLatestManualRow) rowClasses.push("gs-row-manual-latest");
         }
 
-        return `<td data-col="${colLet}" class="gs-cell ${stickyFirstCls} ${centerCls} ${fillCls}" style="${styles.join(";")}"><div class="cell-pre">${esc(displayVal)}</div></td>`;
+        trs.push(`
+          <tr class="${rowClasses.join(" ")}" data-row-src="${srcRow.rowIndex}" data-row-sc="${sIdx}">
+            <th scope="row" class="gs-row-num">${displayRowNum}</th>
+            ${cellsHtml.join("")}
+          </tr>
+        `);
       });
+    }
 
-      const rowClasses: string[] = [];
-      if (isMultiScreenGroup && splitGroupParity) {
-        rowClasses.push("gs-split-row", `gs-split-group-${splitGroupParity}`);
-        rowClasses.push(isSplitInserted ? "gs-split-cont" : "gs-split-first");
-        if (!isSplitInserted) rowClasses.push("gs-split-start");
-        if (isSplitEnd) rowClasses.push("gs-split-end");
-      }
-      if (isManualRow) {
-        rowClasses.push("gs-row-manual");
-        if (isLatestManualRow) rowClasses.push("gs-row-manual-latest");
-      }
+    if (trs.length === 0) {
+      return `<tr><td colspan="${visibleOutCols.length + 1}" style="padding:2rem;text-align:center;color:var(--text-muted)">当前筛选条件下暂无匹配行</td></tr>`;
+    }
+    return trs.join("");
+  };
 
-      bodyTrs.push(`
-        <tr class="${rowClasses.join(" ")}" data-row-src="${srcRow.rowIndex}" data-row-sc="${sIdx}">
-          <th scope="row" class="gs-row-num">${displayRowNum}</th>
-          ${cellsHtml.join("")}
-        </tr>
-      `);
-    });
-  }
+  const initialTbodyHtml = buildDataTbodyHtml(lb.searchQuery, lb.filter);
 
   const colWidthsPx = visibleOutCols.map((outCol) => {
     const colLet = colIndexToLetters(outCol);
@@ -703,11 +719,13 @@ export function renderLineBreakStage(
             </div>
           </div>
 
-          ${
-            hasCustomWidths
-              ? `<button type="button" id="btn-lb-reset-widths" class="btn btn-compact" title="恢复模板默认列宽">重置列宽</button>`
-              : ""
-          }
+          <button
+            type="button"
+            id="btn-lb-reset-widths"
+            class="btn btn-compact"
+            title="恢复模板默认列宽"
+            ${hasCustomWidths ? "" : "hidden"}
+          >重置列宽</button>
 
           <div class="segmented-group" role="group" aria-label="字号大小">
             <button type="button" class="seg-option" data-lb-font="sm" aria-pressed="${store.tableFontSize === "sm"}">紧凑</button>
@@ -743,11 +761,7 @@ export function renderLineBreakStage(
             ${frozenHeaderTrs.join("")}
           </thead>
           <tbody>
-            ${
-              bodyTrs.length > 0
-                ? bodyTrs.join("")
-                : `<tr><td colspan="${visibleOutCols.length + 1}" style="padding:2rem;text-align:center;color:var(--text-muted)">当前筛选条件下暂无匹配行</td></tr>`
-            }
+            ${initialTbodyHtml}
           </tbody>
         </table>
       </div>
@@ -906,7 +920,8 @@ export function renderLineBreakStage(
       const onUp = () => {
         handle.classList.remove("is-dragging");
         saveLineBreakColPrefs();
-        notifyStateChanged();
+        const resetBtn = container.querySelector<HTMLButtonElement>("#btn-lb-reset-widths");
+        if (resetBtn) resetBtn.hidden = Object.keys(lb.customColWidths).length === 0;
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
       };
@@ -973,58 +988,208 @@ export function renderLineBreakStage(
     actions.onResumeSingle?.();
   });
 
+  const tableWrapperEl = container.querySelector<HTMLElement>(".table-wrapper");
+  const sheetTableEl = container.querySelector<HTMLElement>(".gs-sheet-table");
+  const tbodyEl = sheetTableEl?.querySelector<HTMLElement>("tbody") ?? null;
+
+  const refreshHeaderCountersInPlace = () => {
+    const activeRun = store.lineBreak.run;
+    if (!activeRun) return;
+    const nextChanged = activeRun.results.filter((r) => matchesFilter(r, "changed")).length;
+    const nextReview = activeRun.results.filter((r) => matchesFilter(r, "review")).length;
+    const nextSpecial = activeRun.results.filter((r) => matchesFilter(r, "special")).length;
+    const nextManual = activeRun.results.filter((r) => r.manuallyEdited).length;
+
+    const btnChanged = container.querySelector<HTMLElement>('[data-lb-filter="changed"]');
+    const btnReview = container.querySelector<HTMLElement>('[data-lb-filter="review"]');
+    const btnSpecial = container.querySelector<HTMLElement>('[data-lb-filter="special"]');
+    if (btnChanged) btnChanged.textContent = `已断行/分屏 (${nextChanged})`;
+    if (btnReview) btnReview.textContent = `L列待核对 (${nextReview})`;
+    if (btnSpecial) btnSpecial.textContent = `出处/免断 (${nextSpecial})`;
+
+    const strip = container.querySelector<HTMLElement>(".lb-summary-strip");
+    if (strip) {
+      strip.innerHTML = `
+        <span class="col-chip">${esc(spec.name)}</span>
+        <span class="col-chip">总行 ${headerRows.length + activeRun.totalOutputScreens}</span>
+        <span class="col-chip">同屏 @ ${activeRun.sameScreenAtCount}</span>
+        <span class="col-chip">分屏插行 +${activeRun.insertedScreenRowsCount}</span>
+        ${nextManual > 0 ? `<span class="col-chip col-chip-manual">人工微调 ${nextManual}</span>` : ""}
+      `;
+    }
+  };
+
   container.querySelectorAll<HTMLButtonElement>("[data-lb-filter]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      store.lineBreak.filter = btn.dataset.lbFilter as LineBreakRowFilter;
-      notifyStateChanged();
+      const nextFilter = btn.dataset.lbFilter as LineBreakRowFilter;
+      if (store.lineBreak.filter === nextFilter) return;
+      store.lineBreak.filter = nextFilter;
+      container.querySelectorAll<HTMLButtonElement>("[data-lb-filter]").forEach((b) => {
+        b.setAttribute("aria-selected", String(b.dataset.lbFilter === nextFilter));
+      });
+      if (tbodyEl) {
+        tbodyEl.innerHTML = buildDataTbodyHtml(store.lineBreak.searchQuery, nextFilter);
+        if (tableWrapperEl) tableWrapperEl.scrollTop = 0;
+      } else {
+        notifyStateChanged();
+      }
     });
   });
 
   container.querySelectorAll<HTMLButtonElement>("[data-lb-font]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      store.tableFontSize = btn.dataset.lbFont as TableFontSize;
-      notifyStateChanged();
-    });
-  });
-
-  const searchInp = container.querySelector<HTMLInputElement>("#inp-lb-search");
-  searchInp?.addEventListener("input", () => {
-    store.lineBreak.searchQuery = searchInp.value;
-    notifyStateChanged();
-    const nextInp = container.querySelector<HTMLInputElement>("#inp-lb-search");
-    if (nextInp) {
-      nextInp.focus();
-      nextInp.setSelectionRange(nextInp.value.length, nextInp.value.length);
-    }
-  });
-
-  container.querySelectorAll<HTMLElement>(".lb-subtitle-edit").forEach((cell) => {
-    cell.addEventListener("blur", () => {
-      const rIdx = parseInt(cell.dataset.srcRow ?? "-1", 10);
-      const sIdx = parseInt(cell.dataset.screenIdx ?? "0", 10);
-      if (rIdx >= 0) {
-        const nextVal = cell.textContent ?? "";
-        const existing = store.lineBreak.run?.results[rIdx]?.screens[sIdx]?.text ?? "";
-        if (nextVal.trim() !== existing.trim()) {
-          actions.onEditScreenText(rIdx, sIdx, nextVal);
-        }
+      const nextFont = btn.dataset.lbFont as TableFontSize;
+      if (store.tableFontSize === nextFont) return;
+      store.tableFontSize = nextFont;
+      schedulePersistWorkbenchPrefs();
+      container.querySelectorAll<HTMLButtonElement>("[data-lb-font]").forEach((b) => {
+        b.setAttribute("aria-pressed", String(b.dataset.lbFont === nextFont));
+      });
+      if (sheetTableEl) {
+        sheetTableEl.classList.remove("font-sm", "font-md", "font-lg");
+        sheetTableEl.classList.add(`font-${nextFont}`);
+      } else {
+        notifyStateChanged();
       }
     });
   });
 
-  container.querySelectorAll<HTMLButtonElement>("[data-split-row]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const rIdx = parseInt(btn.dataset.splitRow ?? "-1", 10);
-      const sIdx = parseInt(btn.dataset.splitSc ?? "0", 10);
-      if (rIdx >= 0) actions.onSplitScreen(rIdx, sIdx);
-    });
+  const searchInp = container.querySelector<HTMLInputElement>("#inp-lb-search");
+  let isSearchComposing = false;
+  let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const applySearchFilterNow = () => {
+    if (!searchInp) return;
+    store.lineBreak.searchQuery = searchInp.value;
+    if (tbodyEl) {
+      tbodyEl.innerHTML = buildDataTbodyHtml(store.lineBreak.searchQuery, store.lineBreak.filter);
+      if (tableWrapperEl) tableWrapperEl.scrollTop = 0;
+    }
+  };
+
+  searchInp?.addEventListener("compositionstart", () => {
+    isSearchComposing = true;
+  });
+  searchInp?.addEventListener("compositionend", () => {
+    isSearchComposing = false;
+    if (searchDebounceTimer !== null) clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = setTimeout(applySearchFilterNow, 60);
+  });
+  searchInp?.addEventListener("input", () => {
+    if (isSearchComposing) return;
+    if (searchDebounceTimer !== null) clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = setTimeout(applySearchFilterNow, 100);
   });
 
-  container.querySelectorAll<HTMLButtonElement>("[data-merge-row]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const rIdx = parseInt(btn.dataset.mergeRow ?? "-1", 10);
+  // Single delegated focusout listener for all editable subtitle cells (replaces 1,500+ individual blur listeners & patches DOM in place!)
+  tbodyEl?.addEventListener("focusout", (e) => {
+    const cell = (e.target as HTMLElement | null)?.closest<HTMLElement>(".lb-subtitle-edit");
+    if (!cell) return;
+    const rIdx = parseInt(cell.dataset.srcRow ?? "-1", 10);
+    const sIdx = parseInt(cell.dataset.screenIdx ?? "0", 10);
+    if (rIdx < 0) return;
+
+    const nextVal = cell.textContent ?? "";
+    const existing = store.lineBreak.run?.results[rIdx]?.screens[sIdx]?.text ?? "";
+    if (nextVal.trim() === existing.trim()) return;
+
+    actions.onEditScreenText(rIdx, sIdx, nextVal, true);
+
+    const updatedRun = store.lineBreak.run;
+    const updatedRow = updatedRun?.results[rIdx];
+    const updatedSc = updatedRow?.screens[sIdx];
+    if (!updatedRun || !updatedRow || !updatedSc) return;
+
+    refreshHeaderCountersInPlace();
+
+    // If an active non-"all" filter now excludes this row, refresh tbody cleanly
+    if (store.lineBreak.filter !== "all" && !matchesFilter(updatedRow, store.lineBreak.filter)) {
+      tbodyEl.innerHTML = buildDataTbodyHtml(store.lineBreak.searchQuery, store.lineBreak.filter);
+      return;
+    }
+
+    // Patch edited cell @ highlight & manual edit class in place without touching sibling rows or newly focused cell!
+    cell.innerHTML = renderSubtitleWithHighlightedAt(updatedSc.text);
+    const parentTd = cell.closest<HTMLElement>("td.gs-target-td");
+    parentTd?.classList.add("gs-cell-manual-edited");
+
+    // Patch H/I/J formula cells in the edited <tr>
+    const currentTr = cell.closest<HTMLElement>("tr");
+    if (currentTr && formulaCols) {
+      const fDisplays = evalFormulaDisplay(updatedSc.text, spec.singleMax, spec.doubleMax);
+      currentTr.querySelectorAll<HTMLElement>("td[data-formula-pos]").forEach((fTd) => {
+        const pos = Number(fTd.dataset.formulaPos);
+        const fd = fDisplays[pos];
+        if (!fd) return;
+        fTd.textContent = fd.val;
+        if (fd.cfBg) {
+          fTd.style.backgroundColor = fd.cfBg;
+          fTd.style.color = "#101822";
+          fTd.classList.add("gs-has-fill");
+        } else {
+          fTd.style.backgroundColor = "";
+          fTd.style.color = "";
+          fTd.classList.remove("gs-has-fill");
+        }
+      });
+    }
+
+    // Remove previous latest-manual highlight and highlight all screen rows of rIdx
+    tbodyEl.querySelectorAll<HTMLElement>("tr.gs-row-manual-latest").forEach((tr) => {
+      tr.classList.remove("gs-row-manual-latest");
+    });
+    tbodyEl.querySelectorAll<HTMLElement>(`tr[data-row-src="${rIdx}"]`).forEach((tr) => {
+      tr.classList.add("gs-row-manual", "gs-row-manual-latest");
+      tr.querySelector<HTMLElement>("td.gs-target-td")?.classList.add("gs-cell-manual-edited");
+    });
+
+    // Patch L review note cell & Col A "人工" badge on screen 0 row of rIdx
+    const headTr = tbodyEl.querySelector<HTMLElement>(`tr[data-row-src="${rIdx}"][data-row-sc="0"]`);
+    if (headTr) {
+      const revTd = headTr.querySelector<HTMLElement>('td[data-review-cell="1"]');
+      if (revTd) {
+        const srcRowObj = allRows[rIdx];
+        const noteVal = updatedRow.reviewNote ?? "";
+        const innerPre = revTd.querySelector<HTMLElement>(".cell-pre");
+        if (innerPre) innerPre.textContent = noteVal;
+        else revTd.textContent = noteVal;
+        if (!srcRowObj?.isGreenHighlight) {
+          revTd.style.color = noteVal ? "#b42318" : "";
+          revTd.style.fontWeight = noteVal ? "500" : "";
+        }
+      }
+      const firstColTd = headTr.querySelector<HTMLElement>("td.gs-sticky-col-first");
+      if (firstColTd && !firstColTd.querySelector(".lb-manual-badge")) {
+        const groupHead = firstColTd.querySelector<HTMLElement>(".lb-line-group-head");
+        if (groupHead) {
+          groupHead.insertAdjacentHTML(
+            "beforeend",
+            `<span class="lb-manual-badge" title="人工手动调整过断行或分屏">人工</span>`,
+          );
+        } else {
+          const lineTxt = firstColTd.textContent?.trim() ?? "";
+          firstColTd.innerHTML = `<div class="lb-line-group-head"><span class="lb-line-num">${esc(lineTxt)}</span><span class="lb-manual-badge" title="人工手动调整过断行或分屏">人工</span></div>`;
+        }
+      }
+    }
+  });
+
+  // Single delegated click listener for +分屏 and ↑合屏 micro buttons (replaces 1,500+ individual click listeners!)
+  tbodyEl?.addEventListener("click", (e) => {
+    const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>(
+      "button[data-split-row], button[data-merge-row]",
+    );
+    if (!btn) return;
+    if (btn.dataset.splitRow !== undefined) {
+      const rIdx = parseInt(btn.dataset.splitRow, 10);
+      const sIdx = parseInt(btn.dataset.splitSc ?? "0", 10);
+      if (rIdx >= 0) actions.onSplitScreen(rIdx, sIdx);
+      return;
+    }
+    if (btn.dataset.mergeRow !== undefined) {
+      const rIdx = parseInt(btn.dataset.mergeRow, 10);
       const sIdx = parseInt(btn.dataset.mergeSc ?? "0", 10);
       if (rIdx >= 0) actions.onMergeScreen(rIdx, sIdx);
-    });
+    }
   });
 }

@@ -84,7 +84,11 @@ export async function runSubtitleQaAudit(params: RunSubtitleQaParams): Promise<Q
     `开始检查「${sheet.sheetName}」· 语种 ${langSpec.name} (${langSpec.mode === "char" ? `单行≤${langSpec.singleMax}字` : "尺子模式"}) · 共 ${sheet.rows.length} 行`,
   );
 
+  const yieldToUi = () =>
+    typeof window !== "undefined" ? new Promise<void>((r) => setTimeout(r, 0)) : Promise.resolve();
+
   onProgress?.(5, "正在归并父子拆屏行与继承样式上下文...");
+  await yieldToUi();
   const { analyzedRows, groups } = analyzeAndGroupSheetRows(sheet, isSpaceDelimited);
   const contCount = analyzedRows.filter((r) => r.isContinuation).length;
   const emptyCount = analyzedRows.filter((r) => r.isCompletelyEmpty).length;
@@ -97,18 +101,21 @@ export async function runSubtitleQaAudit(params: RunSubtitleQaParams): Promise<Q
 
   // Module 1: Hard format & line-break rules (8 sub-features)
   onProgress?.(18, "检查断行与格式硬规则（字符上限、@、均衡度、.@、空格、公式、空行）...");
+  await yieldToUi();
   const fmtIssues = runFormatRules(analyzedRows, langSpec, options);
   issues.push(...fmtIssues);
   diagLog.info("硬规则", `断行与格式硬规则检查完成：命中 ${fmtIssues.length} 项`);
 
   // Module 2: Green highlight, Dark Red 1 + Bold, Rich text & Bible copyright notice (3 sub-features)
   onProgress?.(30, "检查高亮绿底色、深红加粗字体样式与圣经版权提示...");
+  await yieldToUi();
   const styleIssues = runStyleRules(analyzedRows, options);
   issues.push(...styleIssues);
   diagLog.info("样式检查", `底色与字体样式检查完成：命中 ${styleIssues.length} 项`);
 
   // Module 3: Number consistency, duplicate check & original script diff (3 sub-features)
   onProgress?.(42, "核对数字一致性、合并续行排重与原定稿防删字对比...");
+  await yieldToUi();
   let integrityIssues = runIntegrityRules(analyzedRows, groups, langSpec, options, originalSheet);
   diagLog.info(
     "完整性核对",

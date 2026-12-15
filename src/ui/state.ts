@@ -460,14 +460,34 @@ export const store: AppState = {
 };
 
 type StateListener = () => void;
+export interface ProgressUpdatePayload {
+  batchItemIds: ReadonlySet<string>;
+}
+type ProgressListener = (payload: ProgressUpdatePayload) => void;
+
 const listeners = new Set<StateListener>();
+const progressListeners = new Set<ProgressListener>();
+
+let persistTimerId: ReturnType<typeof setTimeout> | null = null;
+let pendingRenderFrameId: number | null = null;
+let pendingProgressFrameId: number | null = null;
+const pendingBatchItemIds = new Set<string>();
 
 export function subscribeState(listener: StateListener): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
 }
 
+export function subscribeProgress(listener: ProgressListener): () => void {
+  progressListeners.add(listener);
+  return () => progressListeners.delete(listener);
+}
+
 export function persistWorkbenchPrefs(): void {
+  if (persistTimerId !== null) {
+    clearTimeout(persistTimerId);
+    persistTimerId = null;
+  }
   try {
     localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(store.settings));
     localStorage.setItem(
@@ -515,6 +535,22 @@ export function persistWorkbenchPrefs(): void {
   }
 }
 
+export function schedulePersistWorkbenchPrefs(): void {
+  if (persistTimerId !== null) return;
+  persistTimerId = setTimeout(() => {
+    persistTimerId = null;
+    persistWorkbenchPrefs();
+  }, 250);
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("beforeunload", () => {
+    if (persistTimerId !== null) {
+      persistWorkbenchPrefs();
+    }
+  });
+}
+
 export function isActiveAiConfigured(): boolean {
   if (store.aiProviderMode === "openai_compatible") {
     return Boolean(store.customApiBaseUrl.trim() && store.customApiModel.trim());
@@ -551,12 +587,73 @@ export function getActiveAiSummaryBadge(): string {
     : "配置 AI / 密钥";
 }
 
-export function notifyStateChanged(): void {
-  persistWorkbenchPrefs();
-  store.geminiEnabled = true;
-  store.lineBreak.useAi = true;
-  store.lineBreak.smartRouting = false;
+function runStateListenersNow(): void {
+  pendingRenderFrameId = null;
+  if (pendingProgressFrameId !== null && typeof cancelAnimationFrame === "function") {
+    cancelAnimationFrame(pendingProgressFrameId);
+    pendingProgressFrameId = null;
+    pendingBatchItemIds.clear();
+  }
   for (const fn of listeners) {
     fn();
   }
+}
+
+export function flushPendingStateRender(): void {
+  if (pendingRenderFrameId !== null) {
+    if (typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(pendingRenderFrameId);
+    }
+    runStateListenersNow();
+  }
+}
+
+export function notifyStateChanged(): void {
+  store.geminiEnabled = true;
+  store.lineBreak.useAi = true;
+  store.lineBreak.smartRouting = false;
+  schedulePersistWorkbenchPrefs();
+
+  if (typeof window !== "undefined" && typeof requestAnimationFrame === "function") {
+    if (pendingRenderFrameId === null) {
+      pendingRenderFrameId = requestAnimationFrame(runStateListenersNow);
+    }
+    return;
+  }
+  runStateListenersNow();
+}
+
+/**
+ * Lightweight 60fps progress-only update channel:
+ * Updates `<progress>` bars, percentage counters, and running batch item status cells IN PLACE
+ * without tearing down or rebuilding 15,000+ spreadsheet table DOM nodes or closing open `<select>` dropdowns.
+ */
+export function notifyProgressChanged(batchItemId?: string): void {
+  if (batchItemId) {
+    pendingBatchItemIds.add(batchItemId);
+  }
+  // If a full structural render is already queued for this animation frame, let it handle everything
+  if (pendingRenderFrameId !== null) return;
+
+  const flushProgress = () => {
+    pendingProgressFrameId = null;
+    if (pendingRenderFrameId !== null) {
+      pendingBatchItemIds.clear();
+      return;
+    }
+    const snapshot = new Set(pendingBatchItemIds);
+    pendingBatchItemIds.clear();
+    const payload: ProgressUpdatePayload = { batchItemIds: snapshot };
+    for (const fn of progressListeners) {
+      fn(payload);
+    }
+  };
+
+  if (typeof window !== "undefined" && typeof requestAnimationFrame === "function") {
+    if (pendingProgressFrameId === null) {
+      pendingProgressFrameId = requestAnimationFrame(flushProgress);
+    }
+    return;
+  }
+  flushProgress();
 }

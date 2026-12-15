@@ -50,41 +50,85 @@ function dpapiUnprotect(b64Cipher) {
   });
 }
 
+let cachedVaultKey = "";
+let cachedVaultMtimeMs = -1;
+let cachedVaultObj = null;
+
+function cloneVaultObj(obj) {
+  return obj && typeof obj === "object" ? JSON.parse(JSON.stringify(obj)) : {};
+}
+
 export function readVault() {
   try {
     if (process.platform === "darwin") {
+      const darwinKey = `darwin::${KEYCHAIN_SERVICE}::${KEYCHAIN_ACCOUNT}`;
+      if (cachedVaultObj !== null && cachedVaultKey === darwinKey) {
+        return cloneVaultObj(cachedVaultObj);
+      }
       const hex = execFileSync(
         "/usr/bin/security",
         ["find-generic-password", "-a", KEYCHAIN_ACCOUNT, "-s", KEYCHAIN_SERVICE, "-w"],
         { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
       ).trim();
-      return JSON.parse(Buffer.from(hex, "hex").toString("utf8"));
+      const parsed = JSON.parse(Buffer.from(hex, "hex").toString("utf8"));
+      cachedVaultKey = darwinKey;
+      cachedVaultObj = cloneVaultObj(parsed);
+      return cloneVaultObj(parsed);
     }
 
     const vaultFile = getVaultFile();
-    if (!fs.existsSync(vaultFile)) return {};
-    const raw = fs.readFileSync(vaultFile, "utf8").trim();
-    if (!raw) return {};
-
-    if (process.platform === "win32") {
-      return JSON.parse(dpapiUnprotect(raw));
+    let stat;
+    try {
+      stat = fs.statSync(vaultFile);
+    } catch {
+      cachedVaultKey = vaultFile;
+      cachedVaultMtimeMs = -1;
+      cachedVaultObj = {};
+      return {};
     }
 
-    const keyFile = path.join(getSecretDir(), "master.key");
-    if (!fs.existsSync(keyFile)) return {};
-    const key = fs.readFileSync(keyFile);
-    const [ivHex, tagHex, dataHex] = raw.split(":");
-    const decipher = crypto.createDecipheriv("aes-256-gcm", key, Buffer.from(ivHex, "hex"));
-    decipher.setAuthTag(Buffer.from(tagHex, "hex"));
-    const dec = Buffer.concat([decipher.update(Buffer.from(dataHex, "hex")), decipher.final()]);
-    return JSON.parse(dec.toString("utf8"));
+    if (
+      cachedVaultObj !== null &&
+      cachedVaultKey === vaultFile &&
+      cachedVaultMtimeMs === stat.mtimeMs
+    ) {
+      return cloneVaultObj(cachedVaultObj);
+    }
+
+    const raw = fs.readFileSync(vaultFile, "utf8").trim();
+    if (!raw) {
+      cachedVaultKey = vaultFile;
+      cachedVaultMtimeMs = stat.mtimeMs;
+      cachedVaultObj = {};
+      return {};
+    }
+
+    let parsed;
+    if (process.platform === "win32") {
+      parsed = JSON.parse(dpapiUnprotect(raw));
+    } else {
+      const keyFile = path.join(getSecretDir(), "master.key");
+      if (!fs.existsSync(keyFile)) return {};
+      const key = fs.readFileSync(keyFile);
+      const [ivHex, tagHex, dataHex] = raw.split(":");
+      const decipher = crypto.createDecipheriv("aes-256-gcm", key, Buffer.from(ivHex, "hex"));
+      decipher.setAuthTag(Buffer.from(tagHex, "hex"));
+      const dec = Buffer.concat([decipher.update(Buffer.from(dataHex, "hex")), decipher.final()]);
+      parsed = JSON.parse(dec.toString("utf8"));
+    }
+
+    cachedVaultKey = vaultFile;
+    cachedVaultMtimeMs = stat.mtimeMs;
+    cachedVaultObj = cloneVaultObj(parsed);
+    return cloneVaultObj(parsed);
   } catch {
     return {};
   }
 }
 
 export function writeVault(dataObj) {
-  const json = JSON.stringify(dataObj);
+  const cleanCopy = cloneVaultObj(dataObj);
+  const json = JSON.stringify(cleanCopy);
   if (process.platform === "darwin") {
     const hex = Buffer.from(json, "utf8").toString("hex");
     execFileSync("/usr/bin/security", [
@@ -97,6 +141,8 @@ export function writeVault(dataObj) {
       "-w",
       hex,
     ]);
+    cachedVaultKey = `darwin::${KEYCHAIN_SERVICE}::${KEYCHAIN_ACCOUNT}`;
+    cachedVaultObj = cleanCopy;
     return;
   }
 
@@ -104,26 +150,34 @@ export function writeVault(dataObj) {
   const vaultFile = getVaultFile();
   if (process.platform === "win32") {
     fs.writeFileSync(vaultFile, dpapiProtect(json), { mode: 0o600 });
-    return;
+  } else {
+    const keyFile = path.join(getSecretDir(), "master.key");
+    let key;
+    if (fs.existsSync(keyFile)) {
+      key = fs.readFileSync(keyFile);
+    } else {
+      key = crypto.randomBytes(32);
+      fs.writeFileSync(keyFile, key, { mode: 0o600 });
+    }
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+    const enc = Buffer.concat([cipher.update(json, "utf8"), cipher.final()]);
+    const tag = cipher.getAuthTag();
+    fs.writeFileSync(
+      vaultFile,
+      `${iv.toString("hex")}:${tag.toString("hex")}:${enc.toString("hex")}`,
+      { mode: 0o600 },
+    );
   }
 
-  const keyFile = path.join(getSecretDir(), "master.key");
-  let key;
-  if (fs.existsSync(keyFile)) {
-    key = fs.readFileSync(keyFile);
-  } else {
-    key = crypto.randomBytes(32);
-    fs.writeFileSync(keyFile, key, { mode: 0o600 });
+  try {
+    const stat = fs.statSync(vaultFile);
+    cachedVaultKey = vaultFile;
+    cachedVaultMtimeMs = stat.mtimeMs;
+    cachedVaultObj = cleanCopy;
+  } catch {
+    cachedVaultObj = null;
   }
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
-  const enc = Buffer.concat([cipher.update(json, "utf8"), cipher.final()]);
-  const tag = cipher.getAuthTag();
-  fs.writeFileSync(
-    vaultFile,
-    `${iv.toString("hex")}:${tag.toString("hex")}:${enc.toString("hex")}`,
-    { mode: 0o600 },
-  );
 }
 
 export function maskSecret(s) {

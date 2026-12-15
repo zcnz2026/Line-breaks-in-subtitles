@@ -182,59 +182,67 @@ function buildContinuousPassageBlock(
 }
 
 function buildSystemInstruction(spec: LineBreakLanguageSpec, measurer: SubtitleMeasurer): string {
-  const unitLabel = spec.mode === "char" ? "字符" : "标尺等效单位（46=1倍尺子宽，84=同屏双行上限）";
+  const isCharMode = spec.mode === "char";
+  const phraseCushionCap = isCharMode ? measurer.softNoBreakLimit + 1 : measurer.softNoBreakLimit;
+  const unitLabel = isCharMode ? "字符" : "标尺等效单位（46=1倍尺子宽，84=同屏双行上限）";
+
+  const coreRulesBlock = isCharMode
+    ? [
+        `## 核心断行与分屏三大原则、五条量化准则与六大技巧（100% 对齐多语种人工审校标准）`,
+        `1. **【第一原则·绝对底线】最小紧密意群与专名绝不可拆（宁可单行微超至 ${phraseCushionCap} 或分两屏，绝不拆词组）**：`,
+        `   - 严禁拆散：神圣称谓与教会/栏目专名（“全能神”、“全能神教会”、《节目标题/书名》、政府机构名）、语法强绑定结构（反身动词如保加语 \`страхувайки се\`、后置物主词如 \`съпругата ми / дома си\`、第二位置附着词如塞语 \`osuđena je\`、后置动词前缀如马扎尔语 \`nem ismerhetik meg / vett észre\`、荷兰语 \`gerust zijn\` 与可分动词小词、带点号的序数日期如 \`10. decembra 2025. godine\`、复合介词与名形固定搭配）。`,
+        `   - 严禁将冠词、前置介词、从句连词、否定词、助动词孤立留在行尾或上一屏末尾（注：引导引号/大写专名标题的介词如 \`volumen uno de@"La Palabra..."\`、\`Selamat datang di@Kerajaan...\`，以及荷语/印尼语主句动词后的 \`besefte dat@...\` / \`berpikir bahwa@...\` 允许留在上行末尾使上下行匀称）。`,
+        `   - **单行 ${measurer.singleLimit} 弹性保护准则（单行上限 = ${measurer.singleLimit}；同屏双行总上限 = ${measurer.doubleLimit}）**：常规单行目标 ≤ ${measurer.singleLimit}；但当整屏总长 ≤ ${measurer.doubleLimit}，且把 @ 强压进 ≤ ${measurer.singleLimit} 会拆破专有名词或固定词组时，**允许其中一行放宽至 ${measurer.singleLimit + 1}~${phraseCushionCap} 字符**，绝不要为了卡 1~4 个字符而把 @ 硬塞进词组内部！`,
+        `2. **【第二原则·分屏红线】单屏总长严控 ≤ ${measurer.doubleLimit}；超 ${measurer.doubleLimit} 必分两屏，未超 ${measurer.doubleLimit} 不碎拆**：`,
+        `   - **超 ${measurer.doubleLimit} 必分两屏**：凡总长 > ${measurer.doubleLimit}（如 85~95 字符），只要句内含逗号、破折号、并列连词、主从句或状语分界，**一律按顶层句法块拆成 2 屏**！（仅当全句无任何句内标点且强拆必撕裂单一核心词组、同时 @ 前后均严格 ≤ ${measurer.singleLimit} 时，才可设 \`compactSameScreen: true\` 保 1 屏）。`,
+        `   - **未超 ${measurer.doubleLimit} 尽量保同屏双行**：总长 ≤ ${measurer.doubleLimit} 且无句中句末标点（\`. ? ! ;\`）的完整单句，优先保留在 **1 屏双行**（加 1 个 @），绝不要把 55~80 字符的紧凑单句无故拆成琐碎两屏（仅当 75~${measurer.doubleLimit} 字符含两个独立并列分句且同屏会导致宾语与后句串句，或大逗号一侧 > ${phraseCushionCap} 无法同屏落 @ 时，才顺分句边界拆 2 屏）。`,
+        `   - **严禁句中独立句末标点同屏（禁 .@ / ?@ / !@）**：句中含独立句号/问号/叹号构成前后两句完整话时（注意排除缩写 \`Vol. / г.\` 及序数日期点号 \`2025. godine / 10. Oktober\`！），必须拆成 2 屏。`,
+        `3. **【第三原则·同屏匀称美学】大语法切点若导致前后差距悬殊，必须主动退求“次级意群均衡点”**：`,
+        `   - **同屏匀称度准则（消灭“差距大不美观”）**：同屏双行理想短行 ≥ 18 字符、短行/长行比例 ≥ 0.55（两行字数差尽量 ≤ 16 字符）。在总长 48~76 的同屏双行中，**严禁切出短行 ≤ 15 字符且短长比 < 0.42（两行相差 > 22 字符，如 \`10@40\`、\`12@45\`、\`45@11\`）的悬殊断行**（唯一例外：冒号/引号直接引语或确无任何不破词组的次级切点）。`,
+        `   - **${measurer.singleLimit + 1}~${measurer.softNoBreakLimit} 软免断准则**：总长在 ${measurer.singleLimit + 1}~${measurer.softNoBreakLimit} 的单句，若句中有匀称自然的意群切点（如 \`24@24\`）则正常加 @；**若怎么断都会导致前后差距悬殊（短侧 < 16 字符，如 \`Selain itu,@...\` 11@35、\`108 от които@...\` 12@34）或拆破词组，直接不加 @（设 \`atSplits: [null]\` 保持单行）**！`,
+        `4. **【必须掌握的人工审校六大实战技巧】**：`,
+        `   - **技巧1（治头轻脚重 10@40）越过句首短状语/短主语**：句首短状语或单字主语 ≤ 15 字（如 \`Por ejemplo,\`、\`Certa manhã,\`、\`Mozambique\`、\`Hari ini,\`、\`W tamtym czasie\`、\`Pas later,\`）在同屏双行中**必须跳过该句首逗号/词界**，把后面的主语（或主语+动词）吸纳进上行，改在主谓之间或动宾/修饰语之间均衡切开（如 \`Certa manhã, duas policiais@amarraram nossas mãos com corda\` 27@31，严禁 \`Certa manhã,@duas policiais...\` 12@46）！`,
+        `   - **技巧2（治短主句从句 11@42）越过短主句进入从句内部再断**：当主句极短 ≤ 16 字（如 \`Grozili, że...\`、\`Wiedziałem, że...\`、\`Um homem disse que...\`、\`Solía pensar que...\`），不要在 \`que/że/dat\` 前一刀切，而是**把连词及从句主语/前半小句吸纳进第一行**，在从句内部的谓语或宾语处切开（如 \`Grozili, że jeśli nie podpiszemy@„Trzech oświadczeń”,\` 32@20、\`Um homem disse que podia@mexer os pauzinhos para nós,\` 24@28；关系从句则断在先行词之后、关系代词 \`die/ko/koji/yang\` 之前，但严禁拆开短泛指词 \`orang@yang / didikan@yang\`）。`,
+        `   - **技巧3（治头重脚轻 44@11）防句尾孤立小尾巴**：若上行塞满 40+ 字会导致下行只剩 ≤ 13 字短动词或短尾巴（如 \`...van het spirituele rijk@kunnen zien\` 46@12、\`...vigiadas e assediadas@pela polícia\` 42@13），**主动往前退一个意群节点**（在定语修饰层前或并列连词 \`e / en / и / y / dan\` 前断开，切成 \`22@36\`、\`29@26\`）。`,
+        `   - **技巧4（治分屏位置不自然）两屏“短引子单行 + 重主干双行”剥离法**：拆 2 屏时**绝不追求两屏字数相等**！应把句首**时间/条件状语或前置引导分句**干净地单独列为**第 1 屏（单行 10~44 字，不加 @）**，把后面完整的**主谓宾主干**整块留给**第 2 屏（双行 50~82 字，加 1 个 @）**（如 \`En 2022, || muchas personas que tenían sed de la verdad@escucharon la voz de Dios\`、\`Erst als ihr Zustand lebensbedrohlich wurde, || wagte sie es, sich mit einem geliehenen Ausweis@für eine Operation einweisen zu lassen.\`；严禁让第 1 屏吃进主句的一半把谓语孤立扔到第 2 屏！）。`,
+        `   - **技巧5（并列动作保动宾）**：并列谓语先让第一个“动词+自身短宾语”完整收尾，统一在并列连词（\`y / e / и / i / en / dan / und\`）前断开（如 \`напуснахме дома си@и наехме жилище...\`，严禁 \`напуснахме@дома си и...\`）。`,
+        `   - **技巧6（出处行 isCitation=true 特例）**：书名/诗歌出处行（Subtitle/摘自）一律保持 **1 屏（\`screenEnds: [N]\`）** 且原文一字不改，优先在具体篇名之前（开引号前或总分类句点后）加 **1 个 @**。`,
+      ]
+    : [
+        `## 核心断行与分屏业务规则（标尺语种严格按《字幕稿制作说明》执行）`,
+        `1. **意思完整绝对优先**：每一屏、每一行必须保持完整词组与意群，绝不从单词中间、前缀与词根之间、复合动词或神圣称谓（“神”、“全能神”、“全能神教会”）中间拆开；连词/引导词不可孤立留在行尾，后置词不可孤立在行首。`,
+        `2. **遵守单行（单行上限 = ${measurer.singleLimit}；同屏双行总上限 = ${measurer.doubleLimit}）标尺上限**：单屏 ≤ ${measurer.singleLimit} 不加 @；单屏 > ${measurer.singleLimit} 且 ≤ ${measurer.doubleLimit} 在自然意群与空格/标点处加 1 个 @（兼顾上下行视觉均衡，避免极端长短悬殊；47~${measurer.softNoBreakLimit} 若断行必破词组可设 \`atSplits: [null]\`）；超 ${measurer.doubleLimit} 或含多个独立句子时按完整分句拆成多屏。`,
+        `3. **出处行特例（isCitation=true）**：保持 1 屏（\`screenEnds: [N]\`）+ 1 个 @，原文一字不改。`,
+      ];
+
   return [
     `你是专业的多语种视频字幕断行与分屏专家。当前目标语种：${spec.name}（度量单位：${unitLabel}）。`,
     `每个词前标有 [词序号|从头累计长度]，总词数为 tokens=N（词序号 0 到 N-1）。你只允许返回当前条目「外文分词」的词序号切分方案，绝不修改原文。`,
-    `提示词顶部附有「整段连续剧本语境(只读)」，每个条目亦附有「上句语境(只读)」与「下句语境(只读)」，帮助你通盘把握整段叙事逻辑、跨时间轴从句衔接（如上句以动词结尾、本句以 que 开头）及排比句呼吸节奏；切勿将前后句词数混入当前条目！`,
+    `提示词顶部附有「整段连续剧本语境(只读)」，每个条目亦附有「上句语境(只读)」与「下句语境(只读)」，帮助你通盘把握整段叙事逻辑、跨时间轴从句衔接及排比句节奏；切勿将前后句词数混入当前条目！`,
     ``,
-    `## 强制两步推理与索引格式铁律（务必按顺序先拆意群、再落标尺！）`,
-    `1. **第一步 \`clauseBreaks\`（纯语义意群分解）**：`,
-    `   - 先不要去凑字数平分！通读整段剧本与中英参考，找出当前句内所有**语义完整、可自然停顿的意群/分句边界词序号**（例如：主从句交界、并列分句连词前、完整「动+宾」与后置「目的/原因/方式/地点状语」之间、标点之后），按升序填入 \`clauseBreaks\`（若整句极短仅有1个切点则填该切点）。`,
+    `## 强制两步推理与索引格式铁律（务必先拆意群层级、再结合匀称度落标尺！）`,
+    `1. **第一步 \`clauseBreaks\`（多层级意群边界分解）**：`,
+    `   - 通读整段剧本与中英参考，找出当前句内所有**语义自然、不破固定词组的一级分句边界与次级意群边界**（如：主从句交界、并列连词前、主语与谓语之间、完整「动+宾」与后置「介词短语/目的原因状语」之间、标点之后），按升序填入 \`clauseBreaks\`。`,
     `2. **第二步A \`screenEnds\`（右开分屏边界数组）**：`,
     `   - 每屏结束位置的【下一个词序号】，最后一屏的结束值**必须等于总词数 N**（绝不能填 N-1）！`,
-    `   - 若需拆多屏，跨屏切点必须从 \`clauseBreaks\` 中挑选**最顶层的分句/大意群边界**，确保**每一屏单独拎出来都是一层站得住脚的完整意思**！`,
-    `   - 单屏示例（共 12 个词，序号 0..11）：\`screenEnds: [12]\``,
-    `   - 两屏示例（第1屏取词 0..5，第2屏取词 6..15，共 16 个词）：\`screenEnds: [6, 16]\``,
+    `   - 若需拆多屏，跨屏切点必须从 \`clauseBreaks\` 中挑选**最顶层的分句/前置状语边界**（运用技巧4“短引子单行 + 重主干双行”），确保每一屏单独拎出来都是一层完整意思！`,
+    `   - 单屏示例（共 12 个词，序号 0..11）：\`screenEnds: [12]\`；两屏示例（第1屏 0..5，第2屏 6..15）：\`screenEnds: [6, 16]\`。`,
     `3. **第二步B \`atSplits\`（全局词序号数组，长度与 screenEnds 一致）**：`,
-    `   - 每一屏内部加 @ 的**全局词序号 k**（表示上行为 [屏起点..k-1]，下行为 [k..屏终点-1]），优先对齐该屏内的 \`clauseBreaks\` 意群边界；若该屏总长 ≤ ${measurer.singleLimit} 严禁加 @，填 \`null\`！`,
-    `   - 示例：接上例 \`screenEnds: [6, 16]\`，若第1屏长 28 不加 @，第2屏在全局词序号 11 处换行，则 \`atSplits: [null, 11]\`。`,
+    `   - 每一屏内部加 @ 的**全局词序号 k**（上行为 [屏起点..k-1]，下行为 [k..屏终点-1]），从该屏内的 \`clauseBreaks\` 中优先选择**既不拆词组、又使上下行长度匀称（避免 ≤15 字配 ≥35 字悬殊比例）**的意群边界；若该屏总长 ≤ ${measurer.singleLimit}（或 47~${measurer.softNoBreakLimit} 软免断）填 \`null\`！`,
     ``,
-    `## 核心断行与分屏业务规则（严格按《字幕稿制作说明》执行）`,
-    `1. **【最高铁律】每一屏、每一行的“意思完整”绝对优先，严禁为凑字数平均而拆碎意群**：`,
-    `   - 结合整段剧本与中文/英文参考理解整句逻辑：拆多屏（\`||\`）时，**每一屏本身必须是一层站得住脚的完整意思（完整主从分句、独立并列分句或完整原因/目的结构）**！`,
-    `   - **极其鼓励“一屏短单行（25~45字，不加@）+ 另一屏双行（55~88字，内部加1个@）”的自然语义分屏**（例如 \`y que pensara que yo era increíble || por ser capaz de dar seguimiento y apoyar@a unos 60 hermanos y hermanas a la vez.\`），**绝对禁止为了把两屏字数凑平均而跨屏劈开紧密度高的意群**（严禁 \`a la realización || de tu deber\`、\`cada uno de algunos || de esos\`、\`de dar seguimiento || y apoyar\` 这类跨屏腰斩）！`,
-    `   - 严禁将冠词、介词、连词（特别是 \`que\` / \`para que\` / \`de que\` / \`sin que\`）、物主形容词、否定词、助动词留在上行末尾或上一屏末尾！`,
-    `   - 严禁拆散：专有名词/教会名/栏目名、固定名形搭配、复合动词、介词+宾语、引号内短标题。`,
-    `   - 优先在句末标点、分号/冒号/逗号、从句引导词（如 che/perché/quando/se/e/ma/per/que/porque/cuando/pero/para）前、主谓与状语自然停顿处切分。`,
-    `2. **严格遵守单行（${measurer.singleLimit}）与同屏双行（${measurer.doubleLimit}）上限，但绝不为凑等长而牺牲意思完整**：`,
-    `   - 单行上限 = ${measurer.singleLimit}；同屏双行总上限 = ${measurer.doubleLimit}。`,
-    `   - **>${measurer.singleLimit} 逢超必断**：凡单屏长度 > ${measurer.singleLimit}，**默认必须加 1 个 @**（上下行各自优先 ≤ ${measurer.singleLimit}；**绝对不要为了凑 1:1 等长或凑比例而拆破词组**！只要意群完整自然，诸如 \`8@43\` 的句首连接语后断行 \`Por eso,@...\`、\`11@36\` 的谓语与复合介词短语断行 \`y si actúas@de acuerdo con...\`、或 \`40@13\` 的完整动宾与句尾方式状语断行 \`...resistiéndome a Dios@de esa manera\` 均远优于拆碎意群的 25@25！若确因保护不可拆的教会专名/长固定词组导致无法 ≤ ${measurer.singleLimit}，才允许微超至 ${measurer.softNoBreakLimit}）。`,
-    `   - **唯一免断特例（${measurer.singleLimit + 1}~${measurer.softNoBreakLimit}）**：仅当总长在 ${measurer.singleLimit + 1}~${measurer.softNoBreakLimit}、句内无标点，且含有引号栏目名/书名或不可拆固定搭配导致加 @ 必拆破专名时，才设 \`atSplits: [null]\`。`,
-    `   - **严禁句中句号同屏（禁 .@）**：若句中含有独立句号/问号/叹号构成前后两句完整的话（且非日语句内规范），直接拆成 2 屏，绝不拼成 \`.@\` 同屏！`,
-    `3. **分屏（换屏）与防“串句”准则**：`,
-    `   - **≤${measurer.doubleLimit} 无标点单句保同屏**：总长 ≤ ${measurer.doubleLimit} 且句中**无任何标点**（无 \`, ; : . ? !\`）的单一主从句，只要存在不串句的 \`≤${measurer.singleLimit} @ ≤${measurer.singleLimit}\` 自然意群切点（如 \`y que era capaz de ayudarlos a resolver@sus nociones y sus dificultades reales.\` 39@39），**一律保持 1 屏双行**，绝不要无故拆成 2 屏！`,
-    `   - **逗号后超 ${measurer.singleLimit} 优先在逗号拆 2 屏，严禁跨逗号硬拉主语**：若句首状语/分句逗号后剩余主句超过 ${measurer.singleLimit}（无法在同屏逗号处落 @，例如 \`En nuestro deber, [50字符主句]\`），**直接在该逗号处拆成 2 屏**（\`En nuestro deber, || Dios utiliza diversas situaciones@para revelarnos,\`），**严禁为了塞进 1 屏而跨过逗号把后句主语硬拉到上行末尾**（严禁 \`En nuestro deber, Dios@utiliza...\`）！`,
-    `   - **${measurer.earlySplitMin}~${measurer.doubleLimit} 防并列分句跨行“串句”**：当句含两个并列谓语/分句 \`[分句A] + y/ni/pero/; + [分句B]\`，而 \`[分句A]\` 本身已超 ${measurer.singleLimit} 导致同屏加 @ 会把**属于分句A的宾语/介词补语挤到下行与分句B粘连串句**时（例如 \`no quería asignarles ningún recién llegado a los demás\` [54字] + \`ni cultivar más regadores.\`，同屏会造成 \`@a los demás ni cultivar...\` 串句），**必须在 \`|| ni / || y / || pero\` 处拆成 2 屏**，让两层并列意思各居一屏！`,
-    `   - **${measurer.doubleLimit + 1}~${measurer.compactSameScreenLimit} 紧凑单句保同屏弹性**：仅当句中无独立句末标点（. ? ! ; :）、无破折号 \`—\` 转折、也**无逗号后明确转折连词**（如 \`, tetapi / , melainkan / , namun / , pero / , sino / , aunque / , but / , yet / , mais / , ma\`），且存在自然意群切点满足 **@前严格 ≤ ${measurer.singleLimit} 且 @后严格 ≤ ${measurer.singleLimit}** 时，才保留 1 屏双行（设 \`screenEnds: [N]\`, \`compactSameScreen: true\`）；若含破折号 \`—\`、转折分句，或留 1 屏会导致任一行 > ${measurer.singleLimit}（如 41@48、39@47），**一律拆成 2 屏**！`,
-    `   - **>${measurer.compactSameScreenLimit}（或 >${measurer.doubleLimit} 且无法使上下行均 ≤ ${measurer.singleLimit} / 含清晰分句）必须分屏**：按完整主谓/从句/标点拆成 2 屏（超 ${Math.round(measurer.doubleLimit * 1.65)} 可拆 3 屏）！拆屏后再对 >${measurer.singleLimit} 的那一屏填全局 @ 词序号（自然形成“一屏短单行 + 一屏带@双行”或“两屏皆双行”，严禁为了两屏都不加 @ 而把词组硬劈成两半！）。`,
-    `   - **出处行特例（isCitation=true）**：严守“原文一字不改”，书名/诗歌出处行（Subtitle/摘自）一律保持 **1 屏（\`screenEnds: [N]\`）**，优先在**具体篇名之前**加 **1 个 @**（带引号则在篇名开引号前；无引号的多句点格式如 \`de La Palabra, Vol. VII. Sobre la búsqueda de la verdad. Cómo perseguir la verdad (3)\`，必须在总分类句点后、具体篇名前断为 \`...Sobre la búsqueda de la verdad.@Cómo perseguir la verdad (3)\`，绝不要紧贴 \`Vol. VII.\` 后早断！若篇名本身特长超 ~78 字符则在篇名内冒号或大意群处加 @）。`,
+    ...coreRulesBlock,
     ...(measurer.globalCustomPrompt
-      ? [`4. **团队全局补充断行要求（最高优先级执行）**：\n   ${measurer.globalCustomPrompt}`]
+      ? [`5. **团队全局补充断行要求（最高优先级执行）**：\n   ${measurer.globalCustomPrompt}`]
       : []),
     ...(spec.customPromptRule
-      ? [`5. **${spec.name}专属补充断行要求（最高优先级执行）**：\n   ${spec.customPromptRule}`]
+      ? [`6. **${spec.name}专属补充断行要求（最高优先级执行）**：\n   ${spec.customPromptRule}`]
       : []),
     ...(spec.code === "es"
       ? [
-          `6. **美西语纯文本终审铁律（无音频假设，100% 对齐人工审校标准）**：`,
-          `   - 【严禁行尾/屏尾虚词残留】绝对禁止在 @ 前或屏尾留下连词 \`que\`（正确：\`me di cuenta@de que...\` / \`creer@que...\` / \`sino@para que...\`，严禁 \`de que@...\` / \`creer que@...\` / \`para que@...\`）、介词（\`de, a, en, con, por, para...\`）、冠词/限定词、代词（\`me, te, se, le, lo, nos\`）、否定词 \`no\`、带逗号裸连词（\`y,@ / pero,@ / sino,@\`）或程度副词（\`muy, tan, menos, solo, casi\`）。`,
-          `   - 【保护复合结构、共用定语与修饰归属】复合介词（\`a través de, de acuerdo con, en consonancia con, con tal de, a lo largo de, gracias a, pese a, debido a, a pesar de, en lugar de, por encima de, a base de\`）必须在整体之前断行；紧修饰数词的概数词（如 \`aproximadamente 60, alrededor de 60, cerca de 60\`）严禁在数字前断开；紧修饰前接动词的副词短语（如 \`entender aún más@las actitudes...\`）随动词留上行；共用同一后置 \`de...\` 定语的并列短语（如 \`de las ataduras y de las limitaciones de la reputación y del estatus\`）必须在整个并列结构之前分屏（\`...despojado || de las ataduras y de las limitaciones@de la reputación...\`）；保护叠词（\`poco a poco, paso a paso, día a día\`）、\`lo + [Adj/Adv] + que\`、\`cada/una vez que\`、专名 \`La Iglesia de Dios Todopoderoso\`。`,
-          `   - 【纯文本分屏与同屏完整度准则】`,
-          `     (1) **85~89 字符一口气单句优先保 1 屏双行**：若整句无独立句末标点且无 \`, pero / , sino / , aunque\` 大转折，只要存在自然语义切点使 **@前 ≤ 46 且 @后 ≤ 46**（如 \`44@43\`、\`41@43\`），**一律保留 1 屏双行把完整意思一次说完**（设 \`screenEnds: [N], compactSameScreen: true\`），绝不要拆成两屏单行！`,
-          `     (2) **80~84 字符大逗号分句**：仅当逗号一侧 >49 导致无法在逗号处落同屏 @ 时，才在该逗号处拆 2 屏。`,
-          `     (3) **>89 字符多屏切分**：跨屏点（\`||\`）必须选在最顶层的分句/逻辑转折/目的原因介词短语（如 \`|| pero...\`, \`|| y...\`, \`|| por ser capaz de...\`, \`|| para que...\`, \`|| a la realización de...\`）之前，且任何 >46 的子屏内部都必须填好 @ 词序号（严禁留下 47~49 字符未加 @ 的子屏，也严禁撕出一个 ≤24 字符的 \`|| que Dios desea.\` 碎片限定定语从句）！`,
-          `   - 【完整宾语 NP 高于句尾状语 PP】正确：\`y poner los intereses de la casa de Dios@en primer lugar.\` | 错误：\`los intereses@de la casa de Dios...\``,
+          `7. **美西语纯文本终审细则**：`,
+          `   - 【严禁行尾/屏尾虚词残留】禁止在 @ 前或屏尾留下裸连词 \`que\`（正确：\`sino para que los demás@me tuvieran...\`、\`creer@que...\`，严禁 \`para que@...\` / \`de que@...\`）、前置介词（引号书名前的 \`volumen uno de@"..."\` 除外）、冠词、弱代词（\`me, te, se, le, lo, nos\`）、否定词 \`no\`、带逗号裸连词（\`y,@ / pero,@ / sino,@\`）或程度副词（\`muy, tan, menos, solo, casi\`）。`,
+          `   - 【保护复合结构与固定搭配】复合介词（\`a través de, de acuerdo con, en consonancia con, con tal de, a lo largo de, gracias a, pese a, debido a, a pesar de, en lugar de, por encima de\`）整体前断；概数词+数字（\`aproximadamente 60\`）、动词短语 \`darse cuenta de que\`（严禁跨屏拆成 \`dado cuenta || de que\`）、使役 \`hace que\`、专名 \`Iglesia de Dios Todopoderoso\` 严禁拆散。`,
+          `   - 【同屏匀称与两屏剥离】同屏双行遇到句首短状语/短主谓（如 \`Por ejemplo,\`、\`Por lo tanto,\`、\`Mozambique\`、\`Hoy eres Tú\`、\`y aceptaron\` ≤14 字）时，务必运用技巧1/2向后延伸到次级意群切分（如 \`Por lo tanto, si queremos@ser salvados por Dios,\` 25@22、\`y aceptaron la aparición y obra@de Dios Todopoderoso.\` 31@21）；拆 2 屏时优先将前置时间/条件状语单列第 1 屏（如 \`En 2022, || muchas personas...@escucharon...\`）。`,
         ]
       : []),
   ].join("\n");
@@ -416,6 +424,7 @@ function validateAiPlanAgainstRedlines(
   }
 
   const isMulti = rawScreens.length > 1;
+  const phraseCushionCap = langSpec.mode === "char" ? measurer.softNoBreakLimit + 1 : measurer.softNoBreakLimit;
   for (let sIdx = 0; sIdx < rawScreens.length; sIdx += 1) {
     const sc = measurer.analyzeScreen(rawScreens[sIdx]);
     if (!sc.hasAt && sc.measuredTotal > (isMulti ? measurer.singleLimit : measurer.softNoBreakLimit)) {
@@ -428,12 +437,11 @@ function validateAiPlanAgainstRedlines(
     if (sc.hasAt) {
       const b = sc.measuredBeforeAt ?? 0;
       const a = sc.measuredAfterAt ?? 0;
-      const effectiveCap = isRepairConfirmation ? measurer.softNoBreakLimit : measurer.singleLimit;
-      if (b > measurer.softNoBreakLimit || a > measurer.softNoBreakLimit) {
+      if (b > phraseCushionCap || a > phraseCushionCap) {
         return {
           accepted: false,
           finalized: detFinal,
-          violationReason: `第 ${sIdx + 1} 屏换行后上下行长度为 ${b}@${a}，超过硬软上限 ${measurer.softNoBreakLimit}；请调整 @ 位置或拆为多屏（上次方案：${rawScreens.join(" || ")}）。`,
+          violationReason: `第 ${sIdx + 1} 屏换行后上下行长度为 ${b}@${a}，超过弹性硬上限 ${phraseCushionCap}；请调整 @ 位置或拆为多屏（上次方案：${rawScreens.join(" || ")}）。`,
         };
       }
       // If a single screen exceeds doubleLimit (84), BOTH halves MUST strictly be <= singleLimit (46); 41@48 or 39@47 must split into 2 screens!
@@ -445,11 +453,18 @@ function validateAiPlanAgainstRedlines(
         return {
           accepted: false,
           finalized: detFinal,
-          violationReason: `该句总长 ${sc.measuredTotal} 已超同屏双行上限 ${measurer.doubleLimit}，且同屏切分 ${b}@${a} 存在超过 ${measurer.singleLimit} 的单行，不符合紧凑保同屏条件（双行均须严格 ≤ ${measurer.singleLimit}）；请按完整分句拆为 2 屏！`,
+          violationReason: `该句总长 ${sc.measuredTotal} 已超同屏双行上限 ${measurer.doubleLimit}，且同屏切分 ${b}@${a} 存在超过 ${measurer.singleLimit} 的单行，必须按完整分句拆为 2 屏！`,
         };
       }
+      // In char mode, 47..50 (phraseCushionCap) on a <= doubleLimit screen with min(b,a) >= 16 is an intentional phrase-protecting cushion — NEVER force AI to rip phrases just to squeeze under 46!
+      // Only trigger repair when ruler mode exceeds singleLimit or when char mode has an unbalanced stub (<16) paired with >46.
+      const allowSemanticPhraseCushion =
+        langSpec.mode === "char" &&
+        sc.measuredTotal <= measurer.doubleLimit &&
+        Math.max(b, a) <= phraseCushionCap &&
+        Math.min(b, a) >= 16;
+      const effectiveCap = isRepairConfirmation || allowSemanticPhraseCushion ? phraseCushionCap : measurer.singleLimit;
       if (b > effectiveCap || a > effectiveCap) {
-        // Check if ANY safe grammatical <= singleLimit split exists on this segment; if only 47..49 proper-noun cushion exists, accept right away!
         let segStart = 0;
         for (let k = 0; k < sIdx; k += 1) segStart = normalizedEnds[k];
         const segEnd = normalizedEnds[sIdx];
@@ -460,7 +475,8 @@ function validateAiPlanAgainstRedlines(
           if (
             cm.hasAt &&
             (cm.measuredBeforeAt ?? 999) <= measurer.singleLimit &&
-            (cm.measuredAfterAt ?? 999) <= measurer.singleLimit
+            (cm.measuredAfterAt ?? 999) <= measurer.singleLimit &&
+            Math.min(cm.measuredBeforeAt ?? 0, cm.measuredAfterAt ?? 0) >= 16
           ) {
             const testScreens = rawScreens.map((orig, idx) => (idx === sIdx ? candStr : orig));
             const testPlan = parseBrokenScreensToPlan(item.tokens, testScreens, langSpec);
@@ -474,7 +490,7 @@ function validateAiPlanAgainstRedlines(
           return {
             accepted: false,
             finalized: detFinal,
-            violationReason: `第 ${sIdx + 1} 屏换行后长度为 ${b}@${a} 微超单行上限 ${measurer.singleLimit}；除非是为了保护不可拆的教会专名/固定专名，否则请优先调整到上下行均 ≤ ${measurer.singleLimit}（允许 11@36 等非对称意群比例）或拆为多屏（上次方案：${rawScreens.join(" || ")}）。`,
+            violationReason: `第 ${sIdx + 1} 屏换行后长度为 ${b}@${a}（超单行上限 ${measurer.singleLimit} 且比例失衡）；请在不拆破固定词组的前提下调整到更匀称的次级意群切点或拆为多屏（上次方案：${rawScreens.join(" || ")}）。`,
           };
         }
       }
@@ -490,16 +506,19 @@ function validateAiPlanAgainstRedlines(
     };
   }
 
+  // Only block breaking a 47..48 sentence when it contains a quoted book/show title that deterministic solver protected as unbroken
+  const hasQuotedShowTitle = /["«„“].{10,}["»”]/u.test(renderTokenSlice(item.tokens, 0, n, null, langSpec));
   const brokeSoftSingle48 =
     detFinal.status === "soft_kept_single" &&
-    item.totalMeasured <= measurer.singleLimit + 2 &&
+    hasQuotedShowTitle &&
+    item.totalMeasured <= measurer.singleLimit + 3 &&
     rawScreens.length === 1 &&
     rawScreens[0].includes("@");
   if (brokeSoftSingle48) {
     return {
       accepted: false,
       finalized: detFinal,
-      violationReason: `该句总长仅 ${item.totalMeasured} 且含不可拆专名/紧凑词组，应保持单行不断（atSplits: [null]）。`,
+      violationReason: `该句总长仅 ${item.totalMeasured} 且含不可拆引号栏目名/书名，应保持单行不断（atSplits: [null]）。`,
     };
   }
 
@@ -568,7 +587,14 @@ export async function runSubtitleLineBreakPipeline(
   let preCachedCount = 0;
   let smartLocalCount = 0;
 
+  const isBrowserUi = typeof window !== "undefined";
+  let prescreenStep = 0;
+
   for (const row of sheet.rows) {
+    prescreenStep += 1;
+    if (isBrowserUi && prescreenStep % 80 === 0) {
+      await new Promise<void>((r) => setTimeout(r, 0));
+    }
     const category = classifySubtitleRow(row, colMap, measurer);
     const rawTarget = row.rawCells[colMap.targetCol] ?? "";
 

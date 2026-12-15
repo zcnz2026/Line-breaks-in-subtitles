@@ -588,17 +588,13 @@
   position: absolute;
   inset-block-start: 3px;
   inset-inline-end: 4px;
-  display: inline-flex;
+  display: none;
   gap: 3px;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 140ms var(--ease-out);
 }
 
 .gs-target-td:hover .gs-hover-tools,
 .gs-target-td:focus-within .gs-hover-tools {
-  opacity: 1;
-  pointer-events: auto;
+  display: inline-flex;
 }
 
 .gs-micro-btn {

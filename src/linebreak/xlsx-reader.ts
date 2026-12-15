@@ -177,10 +177,39 @@ interface ParsedCellXf {
   fillRgb: string | null;
   fontRgb: string | null;
   bold: boolean;
+  hasExplicitDecimals: boolean;
+}
+
+const BUILTIN_DECIMAL_NUMFMT_IDS = new Set([2, 4, 10, 11, 39, 40, 48]);
+
+function formatNumericXlsxValue(rawVal: string, hasExplicitDecimals: boolean): string {
+  const trimmed = rawVal.trim();
+  if (!trimmed || hasExplicitDecimals) return trimmed || rawVal;
+  if (/^-?\d+\.0+$/.test(trimmed)) {
+    return trimmed.replace(/\.0+$/, "");
+  }
+  if (/^-?\d+\.\d+$/.test(trimmed) && !/[eE]/.test(trimmed)) {
+    const num = Number(trimmed);
+    if (Number.isFinite(num) && Math.abs(num - Math.round(num)) < 1e-9 && Number.isSafeInteger(Math.round(num))) {
+      return String(Math.round(num));
+    }
+  }
+  return rawVal;
 }
 
 function parseStylesMeta(stylesXml: string | undefined): ParsedCellXf[] {
   if (!stylesXml) return [];
+
+  const customDecimalFmtIds = new Set<number>();
+  const numFmtsBlock = /<numFmts\b[^>]*>([\s\S]*?)<\/numFmts>/.exec(stylesXml)?.[1] ?? "";
+  const numFmtTags = numFmtsBlock.match(/<numFmt\b[^>]*\/?>/g) ?? [];
+  for (const nfXml of numFmtTags) {
+    const idStr = /\bnumFmtId="(\d+)"/.exec(nfXml)?.[1];
+    const codeStr = decodeXmlEntities(/\bformatCode="([^"]*)"/.exec(nfXml)?.[1] ?? "");
+    if (idStr && /\.0/.test(codeStr)) {
+      customDecimalFmtIds.add(parseInt(idStr, 10));
+    }
+  }
 
   const fontsBlock = /<fonts\b[^>]*>([\s\S]*?)<\/fonts>/.exec(stylesXml)?.[1] ?? "";
   const fontTags = fontsBlock.match(/<font\b[\s\S]*?<\/font>/g) ?? [];
@@ -215,12 +244,19 @@ function parseStylesMeta(stylesXml: string | undefined): ParsedCellXf[] {
   return xfTags.map((xfXml) => {
     const fillIdMatch = /\bfillId="(\d+)"/.exec(xfXml);
     const fontIdMatch = /\bfontId="(\d+)"/.exec(xfXml);
+    const numFmtIdMatch = /\bnumFmtId="(\d+)"/.exec(xfXml);
+    const applyNumFmt = /\bapplyNumberFormat="([^"]+)"/.exec(xfXml)?.[1];
+    const numFmtId = numFmtIdMatch ? parseInt(numFmtIdMatch[1], 10) : 0;
+    const numFmtActive = applyNumFmt === undefined || (applyNumFmt !== "0" && applyNumFmt.toLowerCase() !== "false");
+    const hasExplicitDecimals =
+      numFmtActive && (BUILTIN_DECIMAL_NUMFMT_IDS.has(numFmtId) || customDecimalFmtIds.has(numFmtId));
     const fillRgb = fillIdMatch ? (fillRgbByFillId[parseInt(fillIdMatch[1], 10)] ?? null) : null;
     const fMeta = fontIdMatch ? fontMetaById[parseInt(fontIdMatch[1], 10)] : undefined;
     return {
       fillRgb,
       fontRgb: fMeta?.fontRgb ?? null,
       bold: fMeta?.bold ?? false,
+      hasExplicitDecimals,
     };
   });
 }
@@ -356,9 +392,13 @@ function parseWorksheet(
         val = tNodes
           .map((t) => decodeXmlEntities(t.replace(/^<t(?:\s[^>]*)?>/, "").replace(/<\/t>$/, "")))
           .join("");
-      } else {
+      } else if (tAttr === "str" || tAttr === "b" || tAttr === "e") {
         const vStr = /<v>([\s\S]*?)<\/v>/.exec(cXml)?.[1];
         val = vStr !== undefined ? decodeXmlEntities(vStr) : "";
+      } else {
+        // Numeric cell (t="" or t="n"): strip spurious IEEE float ".0" exported by Google Sheets / openpyxl (e.g. Caption "2023.0" -> "2023")
+        const vStr = /<v>([\s\S]*?)<\/v>/.exec(cXml)?.[1];
+        val = vStr !== undefined ? formatNumericXlsxValue(decodeXmlEntities(vStr), Boolean(xf?.hasExplicitDecimals)) : "";
       }
 
       while (cells.length <= colIdx) {

@@ -29,7 +29,12 @@ import { buildLineBreakResultXlsx } from "../linebreak/xlsx-writer";
 import { hostBridge } from "../platform/bridge";
 import { diagLog } from "../platform/diag-log";
 import { promptBatchMultiSheetConfirmation } from "./linebreak-sheet-picker-dialog";
-import { getActiveAiModelName, notifyStateChanged, store } from "./state";
+import {
+  getActiveAiModelName,
+  notifyProgressChanged,
+  notifyStateChanged,
+  store,
+} from "./state";
 
 let activeAbortController: AbortController | null = null;
 let queueSaveChain: Promise<void> = Promise.resolve();
@@ -608,7 +613,7 @@ export async function executeBatchLineBreakQueue(
               const innerRatio = total > 0 ? done / total : 1;
               itemFractions.set(item.id, 0.1 + innerRatio * (autoWrite ? 0.72 : 0.85));
               updateBatchAggregateProgress(`[${item.label}] ${text}`);
-              notifyStateChanged();
+              notifyProgressChanged(item.id);
             },
           });
 

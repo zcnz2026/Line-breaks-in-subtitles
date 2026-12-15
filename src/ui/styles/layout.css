@@ -261,7 +261,7 @@
   min-inline-size: 0;
   overflow: auto;
   max-inline-size: 100%;
-  container-type: inline-size;
+  overscroll-behavior: contain;
 }
 
 .script-table {
@@ -412,7 +412,7 @@
   background-color: var(--bg-subtle);
 }
 
-@container (width < 640px) {
+@media (max-width: 640px) {
   .script-table,
   .script-table thead,
   .script-table tbody,

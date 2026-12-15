@@ -21,7 +21,7 @@ import { getPinyinStrategyForLang } from "../qa/transliterator";
 import { buildQaReportXlsxBytes } from "../qa/xlsx-qa-writer";
 import { buildRequiredGeminiClient } from "./linebreak-batch-runner";
 import { promptSingleSheetSelection } from "./linebreak-sheet-picker-dialog";
-import { notifyStateChanged, store } from "./state";
+import { notifyProgressChanged, notifyStateChanged, store } from "./state";
 
 let qaAbortRequested = false;
 let qaAbortController: AbortController | null = null;
@@ -333,7 +333,7 @@ export async function executeSubtitleQaCheck(): Promise<boolean> {
       onProgress: (percent, message) => {
         store.progressPercent = percent;
         store.progressText = message;
-        notifyStateChanged();
+        notifyProgressChanged();
       },
       shouldStop: () => qaAbortRequested,
       signal: activeSignal,

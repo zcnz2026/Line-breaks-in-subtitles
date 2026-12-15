@@ -17,7 +17,10 @@ import {
   restoreSavedBatchQueueOnBoot,
   writeConfirmedBatchItemsToGoogleSheets,
 } from "./linebreak-batch-runner";
-import { renderLineBreakBatchStage } from "./linebreak-batch-view";
+import {
+  renderBatchItemStatusCellHtml,
+  renderLineBreakBatchStage,
+} from "./linebreak-batch-view";
 import { renderLineBreakPanel } from "./linebreak-panel";
 import { mountLineBreakRulesDialog } from "./linebreak-rules-dialog";
 import {
@@ -56,7 +59,13 @@ import {
 } from "./qa-runner-controller";
 import { renderQaStage } from "./qa-stage";
 import { mountSettingsDialog } from "./settings-dialog";
-import { notifyStateChanged, store, subscribeState } from "./state";
+import {
+  notifyStateChanged,
+  type ProgressUpdatePayload,
+  store,
+  subscribeProgress,
+  subscribeState,
+} from "./state";
 import { mountUsageStatsDialog } from "./usage-stats-dialog";
 
 const boundLightDismissDialogs = new WeakSet<HTMLDialogElement>();
@@ -243,7 +252,127 @@ export async function mountWorkbenchApp(appRoot: HTMLElement): Promise<void> {
     installDialogLightDismissFallback(document);
   };
 
+  const updateProgressDomInPlace = (payload: ProgressUpdatePayload) => {
+    const syncStrip = (labelId: string, text: string, pct: number | null) => {
+      const lbl = appRoot.querySelector<HTMLElement>(`#${labelId}`);
+      if (!lbl) return;
+      lbl.textContent = text;
+      const clamped =
+        pct !== null && Number.isFinite(pct) && pct > 0
+          ? Math.max(0, Math.min(100, Math.round(pct)))
+          : null;
+      const strip = lbl.closest<HTMLElement>(".stage-progress-banner, .progress-strip");
+      if (!strip) return;
+      const prog = strip.querySelector<HTMLProgressElement>("progress.wb-progress");
+      if (prog) {
+        if (clamped !== null) prog.value = clamped;
+        else prog.removeAttribute("value");
+      }
+      if (strip.classList.contains("stage-progress-banner")) {
+        const right = strip.querySelector<HTMLElement>(".stage-progress-right");
+        let pctEl = strip.querySelector<HTMLElement>(".stage-progress-pct");
+        if (clamped !== null) {
+          if (!pctEl && right) {
+            pctEl = document.createElement("span");
+            pctEl.className = "stage-progress-pct";
+            right.prepend(pctEl);
+          }
+          if (pctEl) pctEl.textContent = `${clamped}%`;
+        } else if (pctEl) {
+          pctEl.remove();
+        }
+      } else {
+        const pctSpan = lbl.nextElementSibling as HTMLElement | null;
+        if (pctSpan && clamped !== null) {
+          pctSpan.textContent = `${clamped}%`;
+        }
+      }
+    };
+
+    const lb = store.lineBreak;
+    if (store.activeSection === "qa") {
+      syncStrip(
+        "qa-busy-prog",
+        store.progressText || "正在执行多语种字幕检查...",
+        store.progressPercent > 0 ? store.progressPercent : null,
+      );
+      return;
+    }
+
+    // Single-sheet progress (rail + stage banner)
+    if (store.busy) {
+      syncStrip(
+        "rail-single-run-lbl",
+        store.progressText || "正在处理...",
+        store.progressPercent,
+      );
+      syncStrip(
+        "rail-batch-import-lbl",
+        store.progressText || "正在读取总表...",
+        store.progressPercent,
+      );
+      syncStrip(
+        "lb-stage-single-prog",
+        store.progressText || "正在执行字幕断行...",
+        store.progressPercent > 0 ? store.progressPercent : null,
+      );
+    }
+
+    // Batch progress (rail + batch stage banner + inspecting stage banner + individual item row cells)
+    if (lb.batchRunning) {
+      syncStrip(
+        "rail-batch-run-lbl",
+        lb.batchProgressText || "正在并行处理...",
+        lb.batchProgressPercent,
+      );
+      syncStrip(
+        "batch-stage-live-prog",
+        lb.batchProgressText || "正在执行断行任务...",
+        lb.batchProgressPercent > 0 ? lb.batchProgressPercent : null,
+      );
+    }
+
+    if (lb.batchInspectingItemId && lb.batchQueue) {
+      const inspecting = lb.batchQueue.items.find((i) => i.id === lb.batchInspectingItemId);
+      if (inspecting && (inspecting.status === "running" || inspecting.status === "writing")) {
+        const pct =
+          inspecting.status === "writing"
+            ? 92
+            : inspecting.totalAiRows > 0
+              ? Math.max(
+                  5,
+                  Math.min(
+                    98,
+                    Math.round((inspecting.doneAiRows / inspecting.totalAiRows) * 100),
+                  ),
+                )
+              : null;
+        const fallbackTitle =
+          inspecting.status === "writing"
+            ? `正在写回云端表格「${inspecting.label}」...`
+            : inspecting.totalAiRows > 0
+              ? `正在断行「${inspecting.label}」：已完成 ${inspecting.doneAiRows} / ${inspecting.totalAiRows} 条 AI 精修字幕`
+              : `正在预筛并请求 AI 断行「${inspecting.label}」...`;
+        syncStrip("lb-stage-batch-item-prog", lb.batchProgressText || fallbackTitle, pct);
+      }
+    }
+
+    if (payload.batchItemIds.size > 0 && lb.batchQueue) {
+      for (const itemId of payload.batchItemIds) {
+        const item = lb.batchQueue.items.find((i) => i.id === itemId);
+        if (!item) continue;
+        const cell = slotLbStage.querySelector<HTMLElement>(
+          `td[data-batch-status-cell="${CSS.escape(itemId)}"]`,
+        );
+        if (cell) {
+          cell.innerHTML = renderBatchItemStatusCellHtml(item);
+        }
+      }
+    }
+  };
+
   subscribeState(renderAll);
+  subscribeProgress(updateProgressDomInPlace);
   subscribeTokenUsageLedger(() => {
     renderHeaderBar(slotHeader, {
       openSettingsDialog,

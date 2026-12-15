@@ -54,45 +54,69 @@ function createEmptyUsageLedger() {
   };
 }
 
-function readUsageLedgerFromDisk() {
+let cachedLedgerFile = "";
+let cachedUsageLedger = null;
+let usageLedgerWriteChain = Promise.resolve();
+let diagLogWriteChain = Promise.resolve();
+let ensuredLogDirPath = "";
+
+function sanitizeUsageLedger(parsed) {
+  if (!parsed || typeof parsed !== "object") return createEmptyUsageLedger();
+  return {
+    version: 1,
+    currency: parsed.currency === "¥" ? "¥" : "$",
+    pricingByModel:
+      parsed.pricingByModel && typeof parsed.pricingByModel === "object"
+        ? parsed.pricingByModel
+        : {},
+    buckets: parsed.buckets && typeof parsed.buckets === "object" ? parsed.buckets : {},
+  };
+}
+
+async function readUsageLedgerAsync() {
   const file = getUsageStatsFilePath();
+  if (cachedUsageLedger !== null && cachedLedgerFile === file) {
+    return cachedUsageLedger;
+  }
   try {
-    if (!fs.existsSync(file)) return createEmptyUsageLedger();
-    const raw = fs.readFileSync(file, "utf8").trim();
-    if (!raw) return createEmptyUsageLedger();
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object") return createEmptyUsageLedger();
-    return {
-      version: 1,
-      currency: parsed.currency === "¥" ? "¥" : "$",
-      pricingByModel:
-        parsed.pricingByModel && typeof parsed.pricingByModel === "object"
-          ? parsed.pricingByModel
-          : {},
-      buckets: parsed.buckets && typeof parsed.buckets === "object" ? parsed.buckets : {},
-    };
+    const raw = (await fs.promises.readFile(file, "utf8")).trim();
+    cachedLedgerFile = file;
+    cachedUsageLedger = raw ? sanitizeUsageLedger(JSON.parse(raw)) : createEmptyUsageLedger();
+    return cachedUsageLedger;
   } catch {
-    return createEmptyUsageLedger();
+    cachedLedgerFile = file;
+    cachedUsageLedger = createEmptyUsageLedger();
+    return cachedUsageLedger;
   }
 }
 
-function writeUsageLedgerToDisk(ledger) {
+function persistUsageLedgerAsync(ledger) {
   const file = getUsageStatsFilePath();
-  const dir = path.dirname(file);
-  fs.mkdirSync(dir, { recursive: true });
-  const clean = {
-    version: 1,
-    currency: ledger.currency === "¥" ? "¥" : "$",
-    pricingByModel:
-      ledger.pricingByModel && typeof ledger.pricingByModel === "object"
-        ? ledger.pricingByModel
-        : {},
-    buckets: ledger.buckets && typeof ledger.buckets === "object" ? ledger.buckets : {},
-  };
-  const tmpFile = `${file}.tmp`;
-  fs.writeFileSync(tmpFile, JSON.stringify(clean, null, 2), "utf8");
-  fs.renameSync(tmpFile, file);
+  const clean = sanitizeUsageLedger(ledger);
+  cachedLedgerFile = file;
+  cachedUsageLedger = clean;
+  const serializedJson = JSON.stringify(clean, null, 2);
+
+  usageLedgerWriteChain = usageLedgerWriteChain
+    .then(async () => {
+      await fs.promises.mkdir(path.dirname(file), { recursive: true });
+      const tmpFile = `${file}.tmp`;
+      await fs.promises.writeFile(tmpFile, serializedJson, "utf8");
+      await fs.promises.rename(tmpFile, file);
+    })
+    .catch(() => {});
+
   return clean;
+}
+
+function redactDiagLogLine(rawLine) {
+  return String(rawLine || "")
+    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, "Bearer [REDACTED]")
+    .replace(/\bya29\.[A-Za-z0-9._-]+/g, "[REDACTED_TOKEN]")
+    .replace(/\bAIza[0-9A-Za-z_-]{20,}/g, "[REDACTED_API_KEY]")
+    .replace(/\bAQ\.[0-9A-Za-z._-]{20,}/g, "[REDACTED_VERTEX_KEY]")
+    .replace(/\bsk-[0-9A-Za-z_-]{16,}/g, "[REDACTED_CUSTOM_KEY]")
+    .slice(0, 2000);
 }
 
 const MIME_MAP = {
@@ -411,23 +435,31 @@ async function dispatchApi(cmd, body) {
   }
   if (cmd === "append_diag_log") {
     const logDir = path.join(getUserDataDir(), "logs");
-    fs.mkdirSync(logDir, { recursive: true });
-    const safeLine = String(body.line || "")
-      .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, "Bearer [REDACTED]")
-      .replace(/\bya29\.[A-Za-z0-9._-]+/g, "[REDACTED_TOKEN]")
-      .replace(/\bAIza[0-9A-Za-z_-]{20,}/g, "[REDACTED_API_KEY]")
-      .replace(/\bAQ\.[0-9A-Za-z._-]{20,}/g, "[REDACTED_VERTEX_KEY]")
-      .replace(/\bsk-[0-9A-Za-z_-]{16,}/g, "[REDACTED_CUSTOM_KEY]")
-      .slice(0, 2000);
-    fs.appendFileSync(path.join(logDir, "workbench.log"), `${safeLine}\n`, "utf8");
+    const rawLines = Array.isArray(body.lines)
+      ? body.lines
+      : body.line !== undefined
+        ? [body.line]
+        : [];
+    if (rawLines.length > 0) {
+      const payload = `${rawLines.map(redactDiagLogLine).join("\n")}\n`;
+      diagLogWriteChain = diagLogWriteChain
+        .then(async () => {
+          if (ensuredLogDirPath !== logDir) {
+            await fs.promises.mkdir(logDir, { recursive: true });
+            ensuredLogDirPath = logDir;
+          }
+          await fs.promises.appendFile(path.join(logDir, "workbench.log"), payload, "utf8");
+        })
+        .catch(() => {});
+    }
     return { ok: true };
   }
   if (cmd === "get_token_usage_ledger") {
-    const ledger = readUsageLedgerFromDisk();
+    const ledger = await readUsageLedgerAsync();
     return { ...ledger, storagePath: getUsageStatsFilePath() };
   }
   if (cmd === "record_token_usage") {
-    const ledger = readUsageLedgerFromDisk();
+    const ledger = await readUsageLedgerAsync();
     const items = Array.isArray(body.deltas) ? body.deltas : [body];
     for (const d of items) {
       if (!d || typeof d !== "object") continue;
@@ -473,11 +505,11 @@ async function dispatchApi(cmd, body) {
         updatedAt: Date.now(),
       };
     }
-    const saved = writeUsageLedgerToDisk(ledger);
+    const saved = persistUsageLedgerAsync(ledger);
     return { ...saved, storagePath: getUsageStatsFilePath() };
   }
   if (cmd === "save_token_usage_pricing") {
-    const ledger = readUsageLedgerFromDisk();
+    const ledger = await readUsageLedgerAsync();
     if (body.currency === "¥" || body.currency === "$") {
       ledger.currency = body.currency;
     }
@@ -496,13 +528,13 @@ async function dispatchApi(cmd, body) {
       }
       ledger.pricingByModel = cleaned;
     }
-    const saved = writeUsageLedgerToDisk(ledger);
+    const saved = persistUsageLedgerAsync(ledger);
     return { ...saved, storagePath: getUsageStatsFilePath() };
   }
   if (cmd === "clear_token_usage_ledger") {
-    const ledger = readUsageLedgerFromDisk();
+    const ledger = await readUsageLedgerAsync();
     ledger.buckets = {};
-    const saved = writeUsageLedgerToDisk(ledger);
+    const saved = persistUsageLedgerAsync(ledger);
     return { ...saved, storagePath: getUsageStatsFilePath() };
   }
   throw new Error(`未知接口命令: ${cmd}`);
@@ -627,14 +659,21 @@ export async function startWorkbenchServer(opts = {}) {
     const safePath = path.resolve(distDir, relPath);
     const relFromDist = path.relative(distDir, safePath);
     const insideDist = !relFromDist.startsWith("..") && !path.isAbsolute(relFromDist);
-    if (!insideDist || !fs.existsSync(safePath) || fs.statSync(safePath).isDirectory()) {
+
+    let targetFile = safePath;
+    let stat = null;
+    if (insideDist) {
+      stat = await fs.promises.stat(safePath).catch(() => null);
+    }
+    if (!stat || stat.isDirectory()) {
       const indexFile = path.join(distDir, "index.html");
-      if (fs.existsSync(indexFile)) {
+      const indexBuf = await fs.promises.readFile(indexFile).catch(() => null);
+      if (indexBuf) {
         res.writeHead(200, {
           "Content-Type": "text/html; charset=utf-8",
           "Cache-Control": "no-store",
         });
-        res.end(fs.readFileSync(indexFile));
+        res.end(indexBuf);
         return;
       }
       res.writeHead(404);
@@ -642,13 +681,19 @@ export async function startWorkbenchServer(opts = {}) {
       return;
     }
 
-    const ext = path.extname(safePath).toLowerCase();
+    const ext = path.extname(targetFile).toLowerCase();
     const headers = { "Content-Type": MIME_MAP[ext] || "application/octet-stream" };
     if (ext === ".html") {
       headers["Cache-Control"] = "no-store";
     }
+    const fileBuf = await fs.promises.readFile(targetFile).catch(() => null);
+    if (!fileBuf) {
+      res.writeHead(404);
+      res.end("Not found");
+      return;
+    }
     res.writeHead(200, headers);
-    res.end(fs.readFileSync(safePath));
+    res.end(fileBuf);
   });
 
   const requestedPort = Number(process.env.PORT || 0);
