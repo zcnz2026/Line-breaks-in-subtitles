@@ -2632,8 +2632,11 @@ describe("Subtitle Line-Break Engine, Exact Template & Google Sheet IO", () => {
     });
 
     // 3. Historical bucket from yesterday to verify daily vs 7-day / all-time rollups
+    const nowRef = new Date();
+    const yestRef = new Date(nowRef.getFullYear(), nowRef.getMonth(), nowRef.getDate() - 1);
+    const yesterdayStr = `${yestRef.getFullYear()}-${String(yestRef.getMonth() + 1).padStart(2, "0")}-${String(yestRef.getDate()).padStart(2, "0")}`;
     recordTokenUsageEvent({
-      date: "2026-12-11",
+      date: yesterdayStr,
       providerMode: "gemini_official",
       model: "gemini-3.8-flash",
       calls: 3,
@@ -2655,8 +2658,8 @@ describe("Subtitle Line-Break Engine, Exact Template & Google Sheet IO", () => {
       },
     });
 
-    const ov = getUsageOverviewSummaries(getTokenUsageLedgerSnapshot(), new Date(2026, 11, 12));
-    // Today (2026-12-12): 2 calls, input = 4000 + 2500 = 6500, billable output = (600+1400) + 1000 = 3000, thoughts = 1400 + 750 = 2150
+    const ov = getUsageOverviewSummaries(getTokenUsageLedgerSnapshot(), nowRef);
+    // Today: 2 calls, input = 4000 + 2500 = 6500, billable output = (600+1400) + 1000 = 3000, thoughts = 1400 + 750 = 2150
     expect(ov.today.calls).toBe(2);
     expect(ov.today.inputTokens).toBe(6500);
     expect(ov.today.outputTokens).toBe(3000);
