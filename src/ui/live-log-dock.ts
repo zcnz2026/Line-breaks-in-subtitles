@@ -21,7 +21,7 @@ function formatLocalLogTime(iso: string): string {
 
 function renderLogEntriesInnerHtml(entries: readonly DiagLogEntry[]): string {
   if (entries.length === 0) {
-    return `<div class="live-log-empty">暂无运行日志。点击上方「开始断行」或「单跑 / 批量断行」后，此处将实时滚动显示预筛统计、AI 每一批次请求进度、耗时与密钥轮换状态。</div>`;
+    return `<div class="live-log-empty">暂无运行日志。点击上方「开始断行」或「开始检查」后，此处将实时滚动显示导入解析、规则命中统计、AI 每一批次请求进度、耗时与密钥轮换状态。</div>`;
   }
   const recent = entries.slice(-120);
   return recent

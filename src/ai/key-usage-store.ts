@@ -340,6 +340,54 @@ export function recordKeyHealthPingSuccess(apiKey: string, latencyMs?: number): 
   saveStore(data);
 }
 
+export interface Gemini429Classification {
+  isDailyExhausted: boolean;
+  isZeroQuota: boolean;
+  retryAfterText?: string;
+  retryAfterSeconds?: number;
+}
+
+/**
+ * Classifies Google Gemini HTTP 429 payloads using the FULL error message
+ * (Google's boilerplate docs preamble is ~260 chars, so truncating before matching
+ * hides `free_tier_requests`, `requests per day`, `limit: 0`, and `Please retry in 22h...`).
+ */
+export function classifyGemini429Error(errorDetail: string): Gemini429Classification {
+  const full = errorDetail || "";
+  const retryMatch = /Please retry in\s+([0-9]+h[0-9]+m|[0-9]+m[0-9]+(?:\.[0-9]+)?s|[0-9]+(?:\.[0-9]+)?s)/i.exec(
+    full,
+  );
+  const retryAfterText = retryMatch?.[1];
+  let retryAfterSeconds: number | undefined;
+  let retryWaitIsHours = false;
+  if (retryAfterText) {
+    const hMatch = /^(\d+)h(\d+)m/i.exec(retryAfterText);
+    const mMatch = /^(\d+)m(\d+(?:\.\d+)?)s/i.exec(retryAfterText);
+    const sMatch = /^(\d+(?:\.\d+)?)s$/i.exec(retryAfterText);
+    if (hMatch) {
+      retryWaitIsHours = Number(hMatch[1]) >= 1;
+      retryAfterSeconds = Number(hMatch[1]) * 3600 + Number(hMatch[2]) * 60;
+    } else if (mMatch) {
+      retryAfterSeconds = Number(mMatch[1]) * 60 + Math.ceil(Number(mMatch[2]));
+    } else if (sMatch) {
+      retryAfterSeconds = Math.ceil(Number(sMatch[1]));
+    }
+  }
+
+  const isZeroQuota = /limit:\s*0\b/i.test(full);
+  const isDailyExhausted =
+    isZeroQuota ||
+    retryWaitIsHours ||
+    /per\s*day|daily|requests\s+per\s+day|GenerateRequestsPerDay|free_tier_requests/i.test(full);
+
+  return {
+    isDailyExhausted,
+    isZeroQuota,
+    retryAfterText,
+    retryAfterSeconds,
+  };
+}
+
 export function recordKeyCallFailure(
   apiKey: string,
   httpStatus: number | undefined,
@@ -354,38 +402,44 @@ export function recordKeyCallFailure(
   const data = loadStore();
   const rec = ensureRecord(data, keyFingerprint(apiKey));
   rec.updatedAt = Date.now();
-  const shortErr = (errorDetail || "").slice(0, 160);
+  const fullErr = errorDetail || "";
+  const shortErr = fullErr.slice(0, 160);
 
   if (
     httpStatus === 401 ||
     httpStatus === 403 ||
-    /API_KEY_INVALID|API key not valid|requires billing/i.test(shortErr)
+    /API_KEY_INVALID|API key not valid|requires billing/i.test(fullErr)
   ) {
     rec.lastStatus = "invalid";
-    rec.lastError = /requires billing/i.test(shortErr)
+    rec.lastError = /requires billing/i.test(fullErr)
       ? "HTTP 403 未开启结算（该密钥需绑卡，或更换 Google AI Studio 密钥）"
       : `HTTP ${httpStatus || 403} 密钥无效或无权限`;
   } else if (httpStatus === 429) {
     const bucket = mKey ? ensureModelBucket(rec, mKey) : null;
     const currentModelCalls = bucket ? bucket.calls : rec.callsToday;
+    const cls = classifyGemini429Error(fullErr);
     const isDailyExhausted =
-      /per\s*day|daily|GenerateRequestsPerDay|free_tier_requests/i.test(shortErr) ||
-      (!isPaid && quotaLimit > 0 && currentModelCalls >= quotaLimit);
+      cls.isDailyExhausted || (!isPaid && quotaLimit > 0 && currentModelCalls >= quotaLimit);
+    const retrySuffix = cls.retryAfterText ? `，约 ${cls.retryAfterText} 后重置` : "";
     if (isDailyExhausted) {
       if (bucket) {
         bucket.quotaFull = true;
         if (quotaLimit > 0 && bucket.calls < quotaLimit) bucket.calls = quotaLimit;
-        bucket.lastError = `HTTP 429 该模型今日免费配额已满 (${quotaLimit}次/天)`;
+        bucket.lastError = cls.isZeroQuota
+          ? `HTTP 429 该模型免费层限额为 0（仅限付费 Key）`
+          : `HTTP 429 该模型今日免费配额已满 (${quotaLimit}次/天${retrySuffix})`;
       } else if (quotaLimit > 0 && rec.callsToday < quotaLimit) {
         rec.callsToday = quotaLimit;
       }
     }
     rec.lastStatus = isDailyExhausted ? "quota_full" : "rate_limited";
     rec.lastError = isDailyExhausted
-      ? `HTTP 429 模型 ${mKey || "当前"} 今日配额已满（自动切换其他可用 Key，不影响其他模型额度）`
-      : "HTTP 429 每分钟请求达限（自动轮换冷却中，不扣每日次数）";
+      ? cls.isZeroQuota
+        ? `HTTP 429 模型 ${mKey || "当前"} 免费层额度为 0（需绑卡付费 Key）`
+        : `HTTP 429 模型 ${mKey || "当前"} 今日配额已满${retrySuffix}（自动跳过该 Key，不浪费重试）`
+      : `HTTP 429 每分钟请求/Token 达限${cls.retryAfterText ? `（建议等待 ${cls.retryAfterText}）` : ""}（自动轮换冷却中，不扣每日次数）`;
   } else {
-    // 503/504/network congestion is rejected before generation and does NOT consume Google's 20/day RPD quota
+    // 503/504/network congestion is rejected before generation and does NOT consume local RPD counter
     rec.lastStatus = "error";
     rec.lastError = httpStatus ? `HTTP ${httpStatus}: ${shortErr}` : shortErr || "网络或服务异常";
   }

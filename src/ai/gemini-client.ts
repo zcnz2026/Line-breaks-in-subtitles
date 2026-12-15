@@ -12,6 +12,7 @@ import {
   recordTokenUsageEvent,
 } from "./token-usage-ledger";
 import {
+  classifyGemini429Error,
   getKeyUsageView,
   isKeyOverDailyLimit,
   isPaidOnlyGeminiModel,
@@ -35,31 +36,6 @@ export const SUPPORTED_GEMINI_MODELS: FetchedGeminiModelInfo[] = [
     source: "preset",
   },
   {
-    id: "gemini-3.8-flash",
-    label: "Gemini 3.8 Flash（免费 20次/天 · 5 RPM · 高准度主力模型）",
-    source: "preset",
-  },
-  {
-    id: "gemini-3.5-flash-lite",
-    label: "Gemini 3.5 Flash Lite（免费高额 500次/天 · 15 RPM · 多语种大批量首选）",
-    source: "preset",
-  },
-  {
-    id: "gemini-3.1-flash-lite",
-    label: "Gemini 3.1 Flash Lite（免费高额 500次/天 · 15 RPM · 大批量备用）",
-    source: "preset",
-  },
-  {
-    id: "gemini-3.6-flash",
-    label: "Gemini 3.6 Flash（免费 20次/天 · 5 RPM · 均衡稳定）",
-    source: "preset",
-  },
-  {
-    id: "gemma-4-31b-it",
-    label: "Gemma 4 31B（免费超高额 14,400次/天 · 30 RPM · 16K TPM）",
-    source: "preset",
-  },
-  {
     id: "gemini-4-carbon",
     label: "Gemini 4 Carbon（仅限付费 Key · 免费 0次 · 最强旗舰深度推理）",
     source: "preset",
@@ -72,6 +48,31 @@ export const SUPPORTED_GEMINI_MODELS: FetchedGeminiModelInfo[] = [
   {
     id: "gemini-4-neon",
     label: "Gemini 4 Neon（仅限付费 Key · 免费 0次 · 高速推理）",
+    source: "preset",
+  },
+  {
+    id: "gemini-3.8-flash",
+    label: "Gemini 3.8 Flash（免费 20次/天 · 5 RPM · 历史兼容）",
+    source: "preset",
+  },
+  {
+    id: "gemini-3.5-flash-lite",
+    label: "Gemini 3.5 Flash Lite（免费 500次/天 · 15 RPM · 历史兼容）",
+    source: "preset",
+  },
+  {
+    id: "gemini-3.1-flash-lite",
+    label: "Gemini 3.1 Flash Lite（免费 500次/天 · 15 RPM · 历史兼容）",
+    source: "preset",
+  },
+  {
+    id: "gemini-3.6-flash",
+    label: "Gemini 3.6 Flash（免费 20次/天 · 5 RPM · 历史兼容）",
+    source: "preset",
+  },
+  {
+    id: "gemma-4-31b-it",
+    label: "Gemma 4 31B（免费 14,400次/天 · 30 RPM · 历史兼容）",
     source: "preset",
   },
 ];
@@ -309,19 +310,20 @@ function scoreModelSortPriority(id: string): number {
   const low = id.toLowerCase();
   let score = 0;
   if (low === "gemini-4-hydrogen") score += 1150;
-  else if (low === "gemini-3.8-flash") score += 1080;
-  else if (low === "gemini-3.5-flash-lite") score += 1020;
-  else if (low === "gemini-3.1-flash-lite") score += 990;
-  else if (low === "gemini-3.6-flash") score += 970;
-  else if (low.startsWith("gemini-3.8-")) score += 950;
-  else if (low.startsWith("gemini-3.7-")) score += 940;
-  else if (low.startsWith("gemini-3-flash")) score += 920;
-  else if (low.startsWith("gemma-4-31b")) score += 900;
-  else if (low.startsWith("gemma-4-26b")) score += 890;
-  else if (low === "gemini-4-carbon") score += 875;
-  else if (low === "gemini-4-argon") score += 865;
-  else if (low === "gemini-4-neon") score += 855;
-  else if (low.startsWith("gemini-4-")) score += 850;
+  else if (low === "gemini-4-carbon") score += 1130;
+  else if (low === "gemini-4-argon") score += 1120;
+  else if (low === "gemini-4-neon") score += 1110;
+  else if (/^gemini-[5-9]-/.test(low)) score += 1140;
+  else if (low.startsWith("gemini-4-")) score += 1100;
+  else if (low === "gemini-3.8-flash") score += 980;
+  else if (low === "gemini-3.5-flash-lite") score += 920;
+  else if (low === "gemini-3.1-flash-lite") score += 900;
+  else if (low === "gemini-3.6-flash") score += 880;
+  else if (low.startsWith("gemini-3.8-")) score += 860;
+  else if (low.startsWith("gemini-3.7-")) score += 850;
+  else if (low.startsWith("gemini-3-flash")) score += 840;
+  else if (low.startsWith("gemma-4-31b")) score += 820;
+  else if (low.startsWith("gemma-4-26b")) score += 810;
   else if (low.startsWith("gemini-3.6-")) score += 830;
   else if (low.startsWith("gemini-3.5-")) score += 810;
   else if (low.startsWith("gemini-3.1-")) score += 780;
@@ -626,6 +628,8 @@ export interface GeminiCallOptions {
   preferAlternateKey?: boolean;
   useReviewModel?: boolean;
   modelOverride?: string;
+  /** Optional AbortSignal for instant manual pause/stop during retries or in-flight fetch */
+  signal?: AbortSignal;
 }
 
 export interface GeminiClientOptions {
@@ -651,6 +655,14 @@ export interface GeminiClientOptions {
   fetchFn?: typeof fetch;
   retryDelayMs?: number;
   timeoutMs?: number;
+  /**
+   * When true, persistently retries transient 503/504/RPM-429/network errors across all usable keys
+   * until a call succeeds or `signal` is aborted by the user.
+   * Defaults to `true` on real live API calls and `false` (bounded 3 rounds) on mock `fetchFn` tests.
+   */
+  persistentRetryOnTransient?: boolean;
+  /** Optional explicit round cap when not running persistent retry */
+  maxRetryRounds?: number;
 }
 
 export interface KeyConnectivityReport {
@@ -810,6 +822,31 @@ export class GeminiPoolExhaustedError extends Error {
   }
 }
 
+export class GeminiAbortedError extends Error {
+  constructor(message = "已按人工指令停止当前 AI 请求") {
+    super(message);
+    this.name = "GeminiAbortedError";
+  }
+}
+
+function sleepInterruptible(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(new GeminiAbortedError());
+  }
+  if (ms <= 0) return Promise.resolve();
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new GeminiAbortedError());
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 export class GeminiPoolClient {
   private static keyEndpointCache = new Map<string, "ai_studio" | "vertex">();
 
@@ -842,6 +879,8 @@ export class GeminiPoolClient {
   private isCustomFetch: boolean;
   private retryDelayMs?: number;
   private explicitTimeoutMs?: number;
+  private persistentRetryOnTransient: boolean;
+  private maxRetryRounds?: number;
 
   constructor(opts: GeminiClientOptions) {
     this.providerMode = opts.providerMode || "gemini_official";
@@ -866,6 +905,10 @@ export class GeminiPoolClient {
     this.isCustomFetch = Boolean(opts.fetchFn);
     this.retryDelayMs = opts.retryDelayMs;
     this.explicitTimeoutMs = opts.timeoutMs;
+    this.maxRetryRounds = opts.maxRetryRounds;
+    // Live runs persistently retry 503/504/RPM-429 across all usable keys until success or manual stop!
+    this.persistentRetryOnTransient =
+      opts.persistentRetryOnTransient ?? (!this.isCustomFetch && opts.maxRetryRounds === undefined);
     this.fetchFn = opts.fetchFn
       ? (input, init) => opts.fetchFn!(input, init)
       : (input, init) => globalThis.fetch(input, init);
@@ -904,6 +947,13 @@ export class GeminiPoolClient {
   }
 
   get activeReviewModel(): GeminiModelId {
+    if (
+      this.reviewModel &&
+      /^gemini-[4-9](?:$|-)/i.test(this.model) &&
+      !/^gemini-[4-9](?:$|-)/i.test(this.reviewModel)
+    ) {
+      return this.model;
+    }
     return this.reviewModel || this.model;
   }
 
@@ -971,7 +1021,13 @@ export class GeminiPoolClient {
 
   private resolveTargetModel(callOpts?: GeminiCallOptions): string {
     if (callOpts?.modelOverride?.trim()) return callOpts.modelOverride.trim();
-    if (callOpts?.useReviewModel && this.reviewModel) return this.reviewModel;
+    if (callOpts?.useReviewModel && this.reviewModel) {
+      // Never downgrade a Gemini 4+ primary model to a non-Gemini-4+ lower-tier model
+      if (/^gemini-[4-9](?:$|-)/i.test(this.model) && !/^gemini-[4-9](?:$|-)/i.test(this.reviewModel)) {
+        return this.model;
+      }
+      return this.reviewModel;
+    }
     return this.model;
   }
 
@@ -1042,17 +1098,29 @@ export class GeminiPoolClient {
     const targetModel = this.resolveTargetModel(callOpts);
     if (!this.isCustomProvider && isPaidOnlyGeminiModel(targetModel) && !this.hasAnyPaidKey) {
       throw new GeminiPoolExhaustedError(
-        `所选模型 ${targetModel} 的 Google 免费层额度为 0（仅限已绑卡付费 Key 使用）。请切换为免费可用模型（如默认首选 gemini-4-hydrogen [20次/天]、gemini-3.8-flash [20次/天] 或高额度的 gemini-3.5-flash-lite [500次/天]），或在密钥池将已绑卡密钥切换为「付费 Key」。`,
+        `所选模型 ${targetModel} 的 Google 免费层额度为 0（仅限已绑卡付费 Key 使用）。请切换为免费可用的 gemini-4-hydrogen（20次/天），或在密钥池将已绑卡密钥切换为「付费 Key」。`,
         403,
         true,
       );
     }
-    const maxRounds = 4;
+    const callerSignal = callOpts?.signal;
+    if (callerSignal?.aborted) {
+      throw new GeminiAbortedError();
+    }
+
+    const persistentRetry = this.persistentRetryOnTransient;
+    const maxRounds = persistentRetry ? Number.POSITIVE_INFINITY : Math.max(1, this.maxRetryRounds ?? 3);
     let lastErr: unknown = null;
     let lastStatus: number | undefined;
     let sawServerOverload503 = false;
+    let sawAnyDailyQuota429 = false;
+    let dailyQuotaRetryText = "";
+    let rpmSuggestedWaitMs = 0;
 
     for (let round = 0; round < maxRounds; round += 1) {
+      if (callerSignal?.aborted) {
+        throw new GeminiAbortedError();
+      }
       const validNotOverLimit = this.isCustomProvider
         ? this.keys.filter((k) => !this.deadKeys.has(k))
         : this.keys.filter(
@@ -1065,7 +1133,7 @@ export class GeminiPoolClient {
 
       if (!this.isCustomProvider && validNotOverLimit.length === 0 && validAny.length > 0) {
         throw new GeminiPoolExhaustedError(
-          `所有可用免费 API Key 今日在模型 ${targetModel} 下均已达 ${perKeyCap} 次上限（注意：在 Google AI Studio 同一项目 Project 下创建的多个 Key 共享 ${perKeyCap} 次额度；可切换至独立额度的 gemini-3.8-flash / gemini-3.5-flash-lite，或启用「自定义 API」）`,
+          `所有可用免费 API Key 今日在模型 ${targetModel} 下均已达 ${perKeyCap} 次上限${dailyQuotaRetryText ? `（Google 提示约 ${dailyQuotaRetryText} 后重置）` : ""}（注意：在 Google AI Studio 同一项目 Project 下创建的多个 Key 共享 ${perKeyCap} 次额度；请在新建独立项目下添加免费 Key、切换付费 Key 继续使用 Gemini 4，或启用「自定义 API」）`,
           429,
           true,
         );
@@ -1079,20 +1147,27 @@ export class GeminiPoolClient {
       const orderedPool = this.buildOrderedPool(baseCandidates, callOpts?.preferAlternateKey);
       let sawTransientRateLimit = false;
 
-      for (const key of orderedPool) {
+      for (let keyIdx = 0; keyIdx < orderedPool.length; keyIdx += 1) {
+        if (callerSignal?.aborted) {
+          throw new GeminiAbortedError();
+        }
+        const key = orderedPool[keyIdx];
         if (this.deadKeys.has(key) && validNotOverLimit.length > 0) continue;
 
         this.lastUsedKey = key;
         const explicitTier = this.getExplicitTier(key);
         const t0 = Date.now();
         try {
-          const val = await this.callSingleKey<T>(key, input, targetModel);
+          const val = await this.callSingleKey<T>(key, input, targetModel, callerSignal);
           this.rateLimitedUntil.delete(key);
           if (!this.isCustomProvider) {
             recordKeyCallSuccess(key, Date.now() - t0, this.paidUnlimited, explicitTier, targetModel);
           }
           return val;
         } catch (err) {
+          if (err instanceof GeminiAbortedError || callerSignal?.aborted) {
+            throw new GeminiAbortedError();
+          }
           lastErr = err;
           const msg = err instanceof Error ? err.message : String(err);
           const stMatch = /HTTP\s+(\d{3})/.exec(msg);
@@ -1118,8 +1193,47 @@ export class GeminiPoolClient {
                 `密钥 ${maskKeyShort(key)} 不可用 (HTTP ${code ?? "ERR"})，已自动跳过并切换下一密钥`,
               );
             }
+          } else if (code === 429) {
+            const cls429 = classifyGemini429Error(msg);
+            if (cls429.isDailyExhausted) {
+              sawAnyDailyQuota429 = true;
+              if (cls429.retryAfterText && !dailyQuotaRetryText) {
+                dailyQuotaRetryText = cls429.retryAfterText;
+              }
+              if (!this.isCustomFetch) {
+                diagLog.warn(
+                  "密钥池",
+                  cls429.isZeroQuota
+                    ? `密钥 ${maskKeyShort(key)} 在 ${targetModel} 免费层限额为 0（仅付费可用），已跳过该密钥`
+                    : `密钥 ${maskKeyShort(key)} 今日在 ${targetModel} 免费额度已满（${perKeyCap}次/天${cls429.retryAfterText ? `，约 ${cls429.retryAfterText} 后重置` : ""}），已标记跳过并切换下一密钥`,
+                );
+              }
+              // Do NOT treat daily exhaustion as transient RPM retry; move directly to next key
+            } else {
+              if (!this.isCustomFetch) {
+                diagLog.warn(
+                  "密钥池",
+                  `密钥 ${maskKeyShort(key)} 触发 429 每分钟限流 (RPM/TPM${cls429.retryAfterText ? `，建议等待 ${cls429.retryAfterText}` : ""})，正在切换下一备用密钥重试...`,
+                );
+              }
+              if (
+                this.isCustomProvider ||
+                !isKeyOverDailyLimit(key, this.paidUnlimited, explicitTier, targetModel)
+              ) {
+                sawTransientRateLimit = true;
+                const cooldownMs =
+                  cls429.retryAfterSeconds && cls429.retryAfterSeconds > 0
+                    ? Math.min(65000, Math.max(12000, cls429.retryAfterSeconds * 1000))
+                    : this.resolveKeyTier(key) === "free"
+                      ? 15000
+                      : 5000;
+                if (cooldownMs > rpmSuggestedWaitMs) rpmSuggestedWaitMs = cooldownMs;
+                if (!this.isCustomFetch) {
+                  this.rateLimitedUntil.set(key, Date.now() + cooldownMs);
+                }
+              }
+            }
           } else if (
-            code === 429 ||
             code === 503 ||
             code === 504 ||
             /超时|timeout|aborted|fetch failed|network|socket|ECONNRESET/i.test(msg)
@@ -1127,7 +1241,7 @@ export class GeminiPoolClient {
             if (!this.isCustomFetch) {
               diagLog.warn(
                 "密钥池",
-                `密钥 ${maskKeyShort(key)} 触发 ${code === 429 ? "429 限流" : code === 504 ? "请求超时" : `临时拥堵(${code ?? "NET"})`}，正在切换备用密钥重试...`,
+                `[第 ${round + 1} 轮 · ${keyIdx + 1}/${orderedPool.length}] 密钥 ${maskKeyShort(key)} 触发 ${code === 504 ? "请求超时" : `临时拥堵(${code ?? "NET"})`}，持续切换下一备用密钥重试...`,
               );
             }
             if (
@@ -1135,23 +1249,61 @@ export class GeminiPoolClient {
               !isKeyOverDailyLimit(key, this.paidUnlimited, explicitTier, targetModel)
             ) {
               sawTransientRateLimit = true;
-              if (!this.isCustomFetch && (code === 429 || code === 503 || code === 504)) {
-                this.rateLimitedUntil.set(
-                  key,
-                  Date.now() +
-                    (code === 503 || code === 504
-                      ? 15000
-                      : this.resolveKeyTier(key) === "free"
-                        ? 12000
-                        : 4000),
-                );
+              if (!this.isCustomFetch && (code === 503 || code === 504)) {
+                this.rateLimitedUntil.set(key, Date.now() + 15000);
+              }
+            }
+            // Brief polite pacing between consecutive 503 probes across a multi-key pool (instant abort on user Stop)
+            if (code === 503 && keyIdx < orderedPool.length - 1) {
+              const interKeyDelay =
+                this.retryDelayMs !== undefined ? Math.min(this.retryDelayMs, 50) : this.isCustomFetch ? 0 : 1200;
+              if (interKeyDelay > 0) {
+                await sleepInterruptible(interKeyDelay, callerSignal);
               }
             }
           }
         }
       }
 
-      if (!sawTransientRateLimit || round >= (sawServerOverload503 ? maxRounds - 1 : 2)) {
+      // Check if ANY non-dead, non-quota-full keys remain before deciding whether to keep retrying
+      const remainingUsableAfterRound = this.isCustomProvider
+        ? this.keys.filter((k) => !this.deadKeys.has(k))
+        : this.keys.filter(
+            (k) =>
+              !this.deadKeys.has(k) &&
+              !isKeyOverDailyLimit(k, this.paidUnlimited, this.getExplicitTier(k), targetModel),
+          );
+      if (remainingUsableAfterRound.length === 0) {
+        break;
+      }
+
+      // If user explicitly configured a same-tier Gemini 4 backup model, try it after round 0 hits 503
+      const isPrimaryG4 = /^gemini-[4-9](?:$|-)/i.test(targetModel);
+      const isReviewG4 = Boolean(this.reviewModel && /^gemini-[4-9](?:$|-)/i.test(this.reviewModel));
+      const sameTierBackup =
+        this.reviewModel && this.reviewModel !== targetModel && (!isPrimaryG4 || isReviewG4)
+          ? this.reviewModel
+          : "";
+      if (
+        !this.isCustomProvider &&
+        sawServerOverload503 &&
+        !callOpts?.modelOverride &&
+        sameTierBackup &&
+        round >= 1
+      ) {
+        if (!this.isCustomFetch) {
+          diagLog.warn(
+            "模型容灾",
+            `主模型 ${targetModel} 持续遇到 Google 官方 503 高峰拥堵，切换至同级备援模型 ${sameTierBackup} 执行...`,
+          );
+        }
+        return this.generateStructuredJson<T>(input, {
+          ...callOpts,
+          modelOverride: sameTierBackup,
+        });
+      }
+
+      if (!sawTransientRateLimit || round >= maxRounds - 1) {
         break;
       }
 
@@ -1160,21 +1312,48 @@ export class GeminiPoolClient {
           ? this.retryDelayMs
           : this.isCustomFetch
             ? 5
-            : round === 0
-              ? 3500
-              : round === 1
-                ? 7000
-                : 12000;
-      await new Promise((r) => setTimeout(r, waitMs));
+            : sawServerOverload503
+              ? Math.min(20000, 6000 + round * 4000)
+              : rpmSuggestedWaitMs > 0
+                ? Math.min(20000, rpmSuggestedWaitMs)
+                : Math.min(15000, 4000 + round * 3000);
+
+      if (!this.isCustomFetch) {
+        diagLog.warn(
+          "密钥池",
+          `第 ${round + 1} 轮全部 ${orderedPool.length} 个密钥均遇 ${sawServerOverload503 ? "Google 503 拥堵" : "临时限流"}（池内仍有 ${remainingUsableAfterRound.length} 个可用密钥），${Math.max(1, Math.round(waitMs / 1000))} 秒后自动开始第 ${round + 2} 轮持续重试（点击「暂停/停止」可随时人工中止）...`,
+        );
+      }
+      await sleepInterruptible(waitMs, callerSignal);
     }
 
-    // If primary model failed solely due to Google 503 global server congestion, fail over cleanly to configured reviewModel or gemini-3.8-flash (when primary is gemini-4-hydrogen)!
+    // If every non-dead key is now marked daily-exhausted, report a crystal-clear RPD message (even if one key happened to hit 503 before RPD)
+    if (!this.isCustomProvider && sawAnyDailyQuota429) {
+      const remainingUsable = this.keys.filter(
+        (k) =>
+          !this.deadKeys.has(k) &&
+          !isKeyOverDailyLimit(k, this.paidUnlimited, this.getExplicitTier(k), targetModel),
+      );
+      if (remainingUsable.length === 0) {
+        const perKeyCap = resolveModelFreeDailyQuota(targetModel);
+        throw new GeminiPoolExhaustedError(
+          `所有可用免费 API Key 今日在模型 ${targetModel} 下均已达 ${perKeyCap} 次免费上限${dailyQuotaRetryText ? `（Google 提示约 ${dailyQuotaRetryText} 后重置）` : ""}！注意：此前 503 高峰反复重试也会被 Google 计入免费 20次/天 桶（现已加装熔断保护）；如需继续，请在新建独立项目添加免费 Key、切换付费 Key 或使用「自定义 API」。`,
+          429,
+          true,
+        );
+      }
+    }
+
+    // Strictly forbid auto-downgrading Gemini 4+ models to 3.8-flash or any lower-tier model on 503 congestion!
+    // Only allow 503 failover if the user explicitly configured another same-tier Gemini 4+ model (or non-G4 primary explicitly configured a reviewModel).
+    const isPrimaryGemini4 = /^gemini-[4-9](?:$|-)/i.test(targetModel);
+    const isReviewGemini4 = Boolean(this.reviewModel && /^gemini-[4-9](?:$|-)/i.test(this.reviewModel));
     const fallback503Model =
-      this.reviewModel && this.reviewModel !== targetModel
+      this.reviewModel &&
+      this.reviewModel !== targetModel &&
+      (!isPrimaryGemini4 || isReviewGemini4)
         ? this.reviewModel
-        : /^gemini-4-hydrogen$/i.test(targetModel)
-          ? "gemini-3.8-flash"
-          : "";
+        : "";
     if (
       !this.isCustomProvider &&
       sawServerOverload503 &&
@@ -1184,7 +1363,7 @@ export class GeminiPoolClient {
       if (!this.isCustomFetch) {
         diagLog.warn(
           "模型容灾",
-          `主模型 ${targetModel} 持续遇到 Google 官方 503 高峰拥堵，当前批次自动切换至备援模型 ${fallback503Model} 执行...`,
+          `主模型 ${targetModel} 持续遇到 Google 官方 503 高峰拥堵，切换至同级备援模型 ${fallback503Model} 执行...`,
         );
       }
       return this.generateStructuredJson<T>(input, {
@@ -1197,7 +1376,7 @@ export class GeminiPoolClient {
       lastErr instanceof Error ? lastErr.message : "所有 API 请求均失败";
     if (!this.isCustomProvider && (lastStatus === 503 || lastStatus === 504 || /high demand|UNAVAILABLE/i.test(errMsg))) {
       throw new GeminiPoolExhaustedError(
-        `Google 官方 ${targetModel} 服务器当前全球高峰拥堵 (HTTP ${lastStatus ?? 503} UNAVAILABLE)，并非您的密钥额度耗尽！可稍后点「继续断点断行」，或在设置中临时切换为 gemini-3.8-flash / 自定义 API 接口`,
+        `Google 官方 ${targetModel} 服务器当前全球高峰拥堵 (HTTP ${lastStatus ?? 503} UNAVAILABLE)，并非您的密钥额度耗尽！为保障处理质量已锁定不降级至 3.8 等低端模型，请稍后重试或点「继续断点」`,
         lastStatus ?? 503,
         true,
       );
@@ -1617,7 +1796,11 @@ export class GeminiPoolClient {
     apiKey: string,
     input: GeminiCallInput,
     targetModel = this.model,
+    callerSignal?: AbortSignal,
   ): Promise<T> {
+    if (callerSignal?.aborted) {
+      throw new GeminiAbortedError();
+    }
     const activeTimeoutMs = this.resolveTimeoutMs(targetModel);
     if (this.providerMode === "openai_compatible") {
       return this.callOpenAiCompatible<T>(apiKey, input, targetModel, activeTimeoutMs);
@@ -1658,6 +1841,11 @@ export class GeminiPoolClient {
     ) => {
       const controller =
         typeof AbortController !== "undefined" ? new AbortController() : null;
+      const onCallerAbort = () => controller?.abort(new GeminiAbortedError());
+      if (callerSignal?.aborted) {
+        throw new GeminiAbortedError();
+      }
+      callerSignal?.addEventListener("abort", onCallerAbort, { once: true });
       const timer = controller
         ? setTimeout(
             () => controller.abort(new Error(`Gemini 请求超时 (${activeTimeoutMs}ms)`)),
@@ -1673,6 +1861,9 @@ export class GeminiPoolClient {
           ...(controller ? { signal: controller.signal } : {}),
         });
       } catch (fetchErr) {
+        if (callerSignal?.aborted) {
+          throw new GeminiAbortedError();
+        }
         if (controller?.signal.aborted) {
           return {
             ok: false as const,
@@ -1688,6 +1879,7 @@ export class GeminiPoolClient {
         };
       } finally {
         if (timer) clearTimeout(timer);
+        callerSignal?.removeEventListener("abort", onCallerAbort);
       }
 
       if (!resp.ok) {

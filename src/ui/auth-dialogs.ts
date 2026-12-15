@@ -301,33 +301,36 @@ export function mountAuthDialogs(root: HTMLElement): {
         : 0;
 
     const activeModels = getActiveGeminiModelList();
+    const highTierModels = activeModels.filter((m) => /^gemini-[4-9](?:$|-)/i.test(m.id));
+    const selectableModels = highTierModels.length > 0 ? highTierModels : activeModels;
     const cachedBundle = loadCachedFetchedModels();
     const fetchedBadgeText = cachedBundle
-      ? `已同步 ${cachedBundle.models.length} 个官方模型（更新于 ${formatFetchedTime(cachedBundle.fetchedAt)}）`
-      : `当前为内置推荐列表（共 ${activeModels.length} 个，点击右侧可从 Google 拉取最新模型）`;
+      ? `已同步官方列表，已筛选 ${selectableModels.length} 个 Gemini 4 高质量模型（更新于 ${formatFetchedTime(cachedBundle.fetchedAt)}）`
+      : `当前仅开放 Gemini 4 高质量系列（共 ${selectableModels.length} 个，已屏蔽低端模型避免降质）`;
 
-    const isKnownModel = activeModels.some((m) => m.id === store.geminiModel);
+    const isKnownModel = selectableModels.some((m) => m.id === store.geminiModel);
     const showCustomModelInput = forceCustomModelInput || !isKnownModel;
     const selectVal = showCustomModelInput ? "__custom__" : store.geminiModel;
 
     const modelOptions = [
-      ...activeModels.map(
+      ...selectableModels.map(
         (m) =>
           `<option value="${esc(m.id)}" ${selectVal === m.id ? "selected" : ""}>${esc(m.label)}</option>`,
       ),
       `<option value="__custom__" ${selectVal === "__custom__" ? "selected" : ""}>手动输入自定义模型 ID...</option>`,
     ].join("");
 
-    const reviewCandidates = activeModels.filter((m) =>
-      /pro|argon|carbon|3\.8-flash|3\.6-flash|3\.5-flash-lite/i.test(m.id),
+    const reviewCandidates = selectableModels.filter((m) =>
+      /^gemini-[4-9](?:$|-)/i.test(m.id),
     );
     const reviewModelOptions = [
-      `<option value="" ${!store.geminiReviewModel ? "selected" : ""}>与主模型一致（503 高峰自动备援切换 3.8-flash）</option>`,
+      `<option value="" ${!store.geminiReviewModel ? "selected" : ""}>与主模型一致（严禁降级 · 拥堵重试当前模型并保断点）</option>`,
       ...reviewCandidates.map(
         (m) =>
-          `<option value="${esc(m.id)}" ${store.geminiReviewModel === m.id ? "selected" : ""}>疑难句 / 503拥堵自动升级至 ${esc(m.displayName || m.id)}</option>`,
+          `<option value="${esc(m.id)}" ${store.geminiReviewModel === m.id ? "selected" : ""}>疑难句 / 拥堵切换至同级 ${esc(m.displayName || m.id)}</option>`,
       ),
       ...(store.geminiReviewModel &&
+      /^gemini-[4-9](?:$|-)/i.test(store.geminiReviewModel) &&
       !reviewCandidates.some((m) => m.id === store.geminiReviewModel)
         ? [
             `<option value="${esc(store.geminiReviewModel)}" selected>疑难句升级至 ${esc(store.geminiReviewModel)}</option>`,
@@ -576,7 +579,7 @@ export function mountAuthDialogs(root: HTMLElement): {
 
           <div class="col-grid-2" style="margin-block-start:0.45rem">
             <div class="field-group">
-              <label class="field-label" for="sel-gemini-model">主断行模型</label>
+              <label class="field-label" for="sel-gemini-model">主 AI 模型（锁定 Gemini 4 高质量系列）</label>
               <select id="sel-gemini-model" name="geminiModel" class="select-input" aria-describedby="hint-model-rate">${modelOptions}</select>
               <span id="hint-model-rate" class="field-hint">当前模型规格：<strong>${esc(rateBadgeText)}</strong> · 每批 ${activeBatchSize} 条 · 输出池 ${esc(maxPoolBadge)} tokens</span>
               ${
@@ -600,7 +603,7 @@ export function mountAuthDialogs(root: HTMLElement): {
 
           <div class="col-grid-2" style="margin-block-start:0.35rem">
             <div class="field-group">
-              <label class="field-label" for="sel-gemini-review-model">疑难长句复核 / 503 备援模型（可选）</label>
+              <label class="field-label" for="sel-gemini-review-model">疑难长句复核 / 同级 Gemini 4 备援（可选 · 不降级）</label>
               <select id="sel-gemini-review-model" name="geminiReviewModel" class="select-input">${reviewModelOptions}</select>
             </div>
             <div class="field-group">
@@ -616,7 +619,7 @@ export function mountAuthDialogs(root: HTMLElement): {
           ${
             isOfficialMode && paidOnlySelected && quotaSum.paidKeyCount === 0 && keyCount > 0
               ? `<div class="notice-bar notice-error" role="status" aria-live="polite" style="border-radius:6px;margin-block-start:0.35rem">
-                  所选模型 <strong>${esc(store.geminiModel)}</strong> 在免费层额度为 0（仅支持付费 Key）。请切换为免费可用模型（如 <code>gemini-4-hydrogen</code> [20次/天]、<code>gemini-3.8-flash</code> [20次/天] 或 <code>gemini-3.5-flash-lite</code> [500次/天]），或将下方已绑卡密钥点击切换为「💳 付费 Key」。
+                  所选模型 <strong>${esc(store.geminiModel)}</strong> 在免费层额度为 0（仅支持付费 Key）。可切换为免费可用的 <code>gemini-4-hydrogen</code>（20次/天），或将下方已绑卡密钥点击切换为「💳 付费 Key」。
                 </div>`
               : ""
           }
@@ -1198,15 +1201,17 @@ export function mountAuthDialogs(root: HTMLElement): {
           );
         });
         const okCount = reports.filter((r) => r.ok).length;
-        const badCount = reports.length - okCount;
+        const busyCount = reports.filter(
+          (r) => !r.ok && (r.status === 503 || r.status === 504 || r.status === 429),
+        ).length;
+        const invalidCount = reports.length - okCount - busyCount;
         notifyStateChanged();
-        const guide =
-          badCount > 0
-            ? "（可点击「清理失效密钥」一键移除不可用密钥）"
-            : "";
+        const parts = [`可用 ${okCount} 个`];
+        if (busyCount > 0) parts.push(`临时拥堵/限流 ${busyCount} 个（密钥本身有效，无需删除）`);
+        if (invalidCount > 0) parts.push(`失效 ${invalidCount} 个（可点击「清理失效密钥」移除）`);
         await renderGeminiContent(
-          `逐个检测完成（模型 ${store.geminiModel}）：共 ${reports.length} 个密钥 — 可用 ${okCount} 个，不可用 ${badCount} 个${guide}`,
-          okCount === 0,
+          `逐个检测完成（模型 ${store.geminiModel}）：共 ${reports.length} 个密钥 — ${parts.join("，")}`,
+          okCount === 0 && busyCount === 0,
         );
       } catch (err) {
         await renderGeminiContent(

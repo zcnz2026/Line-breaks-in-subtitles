@@ -45,6 +45,12 @@ export interface GlobalLineBreakRuleConfig {
   globalCustomPrompt: string;
 }
 
+export interface CellRichTextRun {
+  text: string;
+  bold?: boolean;
+  fontRgb?: string | null;
+}
+
 export interface SubtitleSheetColumnMap {
   lineCol: number;
   inTimeCol: number;
@@ -55,6 +61,10 @@ export interface SubtitleSheetColumnMap {
   targetCol: number;
   citationCol: number;
   noteCol: number;
+  /** Optional filter/category column (e.g. 筛选列: 神话 / 教会诗歌 / 圣经) */
+  filterCol?: number;
+  /** Optional audio reference column (e.g. 西语音频 / 诗歌音频) */
+  audioCol?: number;
 }
 
 export interface ImportedSubtitleRow {
@@ -69,6 +79,10 @@ export interface ImportedSubtitleRow {
   cellFontRgb: Array<string | null>;
   /** Whether each cell has bold font formatting (e.g. God's words in E/F/G) */
   cellBold: boolean[];
+  /** Optional raw formula string per cell when the cell contains a spreadsheet formula */
+  cellFormulas?: Array<string | null>;
+  /** Optional rich-text runs per cell when the cell contains mixed bold/color runs */
+  cellRichRuns?: Array<CellRichTextRun[] | null>;
   isGreenHighlight: boolean;
   isGrayHighlight: boolean;
 }

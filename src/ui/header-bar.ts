@@ -7,9 +7,9 @@ import { icons } from "./icons";
 import {
   getActiveAiSummaryBadge,
   isActiveAiConfigured,
-  type LineBreakWorkMode,
   notifyStateChanged,
   store,
+  type WorkbenchSection,
 } from "./state";
 
 function esc(s: string): string {
@@ -32,7 +32,12 @@ export function renderHeaderBar(
   const oauthConnected = store.auth.authorized;
   const aiReady = isActiveAiConfigured();
   const aiBadge = getActiveAiSummaryBadge();
-  const mode = store.lineBreak.mode;
+  const section = store.activeSection;
+  const qaErrCount = store.qa.report
+    ? store.qa.report.issues.filter(
+        (i) => i.rowIndex >= 0 && i.severity === "error" && !(i.acceptedFix && i.fixKind),
+      ).length
+    : 0;
   const usageOv = getUsageOverviewSummaries();
   const todayCalls = usageOv.today.calls;
   const todayTok = usageOv.today.totalTokens;
@@ -67,31 +72,32 @@ export function renderHeaderBar(
       <div
         class="tablist-scroller main-tablist"
         role="tablist"
-        aria-label="字幕断行工作模式"
+        aria-label="主工作区切换"
       >
         <button
           type="button"
           role="tab"
-          id="tab-mode-single"
+          id="tab-section-linebreak"
           class="tab-btn main-tab-btn"
-          data-lb-top-mode="single"
-          aria-selected="${mode === "single"}"
-          tabindex="${mode === "single" ? "0" : "-1"}"
+          data-wb-section="linebreak"
+          aria-selected="${section === "linebreak"}"
+          tabindex="${section === "linebreak" ? "0" : "-1"}"
         >
           ${icons.subtitles}
-          <span>单表精修</span>
+          <span>字幕断行</span>
         </button>
         <button
           type="button"
           role="tab"
-          id="tab-mode-batch"
+          id="tab-section-qa"
           class="tab-btn main-tab-btn"
-          data-lb-top-mode="batch"
-          aria-selected="${mode === "batch"}"
-          tabindex="${mode === "batch" ? "0" : "-1"}"
+          data-wb-section="qa"
+          aria-selected="${section === "qa"}"
+          tabindex="${section === "qa" ? "0" : "-1"}"
         >
-          ${icons.tableGrid}
-          <span>总表批量</span>
+          ${icons.shieldCheck}
+          <span>字幕检查</span>
+          ${qaErrCount > 0 ? `<span class="qa-tab-badge">${qaErrCount}</span>` : ""}
         </button>
       </div>
 
@@ -150,30 +156,29 @@ export function renderHeaderBar(
     .querySelector("#btn-open-settings")
     ?.addEventListener("click", actions.openSettingsDialog);
 
-  const tabBtns = Array.from(
-    container.querySelectorAll<HTMLButtonElement>("[data-lb-top-mode]"),
+  const sectionBtns = Array.from(
+    container.querySelectorAll<HTMLButtonElement>("[data-wb-section]"),
   );
-  const switchMode = (nextMode: LineBreakWorkMode) => {
+  const switchSection = (nextSection: WorkbenchSection) => {
     if (store.busy) return;
-    if (store.lineBreak.mode === nextMode) return;
-    store.lineBreak.mode = nextMode;
-    store.lineBreak.batchInspectingItemId = null;
+    if (store.activeSection === nextSection) return;
+    store.activeSection = nextSection;
     store.notice = null;
     notifyStateChanged();
   };
 
-  tabBtns.forEach((btn, idx) => {
+  sectionBtns.forEach((btn, idx) => {
     btn.addEventListener("click", () => {
-      switchMode(btn.dataset.lbTopMode as LineBreakWorkMode);
+      switchSection(btn.dataset.wbSection as WorkbenchSection);
     });
     btn.addEventListener("keydown", (e) => {
       let nextIdx = -1;
-      if (e.key === "ArrowRight") nextIdx = (idx + 1) % tabBtns.length;
-      else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + tabBtns.length) % tabBtns.length;
+      if (e.key === "ArrowRight") nextIdx = (idx + 1) % sectionBtns.length;
+      else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + sectionBtns.length) % sectionBtns.length;
       if (nextIdx >= 0) {
         e.preventDefault();
-        switchMode(tabBtns[nextIdx].dataset.lbTopMode as LineBreakWorkMode);
-        tabBtns[nextIdx]?.focus();
+        switchSection(sectionBtns[nextIdx].dataset.wbSection as WorkbenchSection);
+        sectionBtns[nextIdx]?.focus();
       }
     });
   });

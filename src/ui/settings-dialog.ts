@@ -6,6 +6,7 @@ import {
 } from "../ai/token-usage-ledger";
 import { getActiveLineBreakSpecs } from "../linebreak/presets";
 import { icons } from "./icons";
+import { countEnabledBaselineQaRules } from "./qa-rules-dialog";
 import {
   getActiveAiSummaryBadge,
   isActiveAiConfigured,
@@ -25,6 +26,7 @@ export interface SettingsDialogActions {
   openOAuthDialog: () => void;
   openGeminiDialog: () => void;
   openLineBreakRulesDialog: () => void;
+  openQaRulesDialog: () => void;
   openUsageStatsDialog: () => void;
 }
 
@@ -79,6 +81,7 @@ export function mountSettingsDialog(
             : "尚未配置 AI 接口（支持 Google 免费/付费密钥、本地 Ollama/vLLM 及第三方自定义 API）";
 
     const langSpecsCount = getActiveLineBreakSpecs().length;
+    const qaRuleCounts = countEnabledBaselineQaRules(store.qa.options);
     const usageOv = getUsageOverviewSummaries();
     const theme = store.settings.themeMode;
 
@@ -156,6 +159,21 @@ export function mountSettingsDialog(
           <div class="settings-item-row">
             <div class="settings-item-meta">
               <div class="settings-item-title">
+                ${icons.shieldCheck}
+                <span>字幕检查（QA）基础检查项配置</span>
+                <span class="settings-status-pill pill-ok">已启 ${qaRuleCounts.enabled}/${qaRuleCounts.total} 项</span>
+              </div>
+              <span class="field-hint">统一管理硬规则、高亮绿与深红加粗样式、数字/排重/原稿对比及字符型语种正则（默认全开且按语种自动适配）</span>
+            </div>
+            <button type="button" id="btn-settings-qa-rules" class="btn">
+              <span>配置检查项</span>
+              ${icons.chevronRight}
+            </button>
+          </div>
+
+          <div class="settings-item-row">
+            <div class="settings-item-meta">
+              <div class="settings-item-title">
                 <span>界面外观主题</span>
               </div>
               <span class="field-hint">支持浅色、深色或跟随操作系统自动切换</span>
@@ -190,6 +208,11 @@ export function mountSettingsDialog(
     dlg.querySelector("#btn-settings-lb-rules")?.addEventListener("click", () => {
       dlg.close();
       actions.openLineBreakRulesDialog();
+    });
+
+    dlg.querySelector("#btn-settings-qa-rules")?.addEventListener("click", () => {
+      dlg.close();
+      actions.openQaRulesDialog();
     });
 
     dlg.querySelector("#btn-settings-usage-stats")?.addEventListener("click", () => {

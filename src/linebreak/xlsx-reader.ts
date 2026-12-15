@@ -2,6 +2,7 @@ import { parseCsvToGrid } from "../engine/csv-sheet";
 import { colLetterToIndex } from "../types/col-utils";
 import { isGreenFillRgb } from "./tokenizer";
 import type {
+  CellRichTextRun,
   ImportedSubtitleRow,
   ImportedSubtitleSheet,
   ImportedSubtitleWorkbook,
@@ -117,17 +118,59 @@ export async function unzipXlsxXmlEntries(
   return entries;
 }
 
-function parseSharedStrings(xml: string | undefined): string[] {
-  if (!xml) return [];
+interface ParsedSharedStrings {
+  texts: string[];
+  richRuns: Array<CellRichTextRun[] | null>;
+}
+
+function parseSharedStringsWithRich(xml: string | undefined): ParsedSharedStrings {
+  if (!xml) return { texts: [], richRuns: [] };
   const items = xml.match(/<si\b[\s\S]*?<\/si>/g) ?? [];
-  return items.map((si) => {
-    const tNodes = si.match(/<t(?:\s[^>]*)?>[\s\S]*?<\/t>/g) ?? [];
-    return tNodes
-      .map((t) =>
-        decodeXmlEntities(t.replace(/^<t(?:\s[^>]*)?>/, "").replace(/<\/t>$/, "")),
-      )
-      .join("");
-  });
+  const texts: string[] = [];
+  const richRuns: Array<CellRichTextRun[] | null> = [];
+
+  for (const si of items) {
+    const rNodes = si.match(/<r\b[\s\S]*?<\/r>/g);
+    if (rNodes && rNodes.length > 0) {
+      const runs: CellRichTextRun[] = [];
+      let fullText = "";
+      for (const rXml of rNodes) {
+        const tMatch = /<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/.exec(rXml);
+        const txt = tMatch ? decodeXmlEntities(tMatch[1]) : "";
+        fullText += txt;
+        const rPr = /<rPr\b[\s\S]*?<\/rPr>/.exec(rXml)?.[0] ?? "";
+        let bold: boolean | undefined;
+        if (/<b\s*\/>/.test(rPr)) bold = true;
+        else {
+          const bVal = /<b\b[^>]*\bval="([^"]+)"/.exec(rPr)?.[1];
+          if (bVal !== undefined) bold = bVal !== "0" && bVal.toLowerCase() !== "false";
+        }
+        const cMatch = /<color\b[^>]*\brgb="([0-9A-Fa-f]{6,8})"/.exec(rPr);
+        const hex6 = cMatch ? cMatch[1].slice(-6).toUpperCase() : null;
+        const fontRgb = hex6 && hex6 !== "000000" && hex6 !== "FFFFFF" ? hex6 : null;
+        runs.push({ text: txt, ...(bold !== undefined ? { bold } : {}), fontRgb });
+      }
+      texts.push(fullText);
+      const hasMixedOrStyled =
+        runs.length >= 2 || runs.some((run) => Boolean(run.bold) || Boolean(run.fontRgb));
+      richRuns.push(hasMixedOrStyled ? runs : null);
+    } else {
+      const tNodes = si.match(/<t(?:\s[^>]*)?>[\s\S]*?<\/t>/g) ?? [];
+      texts.push(
+        tNodes
+          .map((t) =>
+            decodeXmlEntities(t.replace(/^<t(?:\s[^>]*)?>/, "").replace(/<\/t>$/, "")),
+          )
+          .join(""),
+      );
+      richRuns.push(null);
+    }
+  }
+  return { texts, richRuns };
+}
+
+function parseSharedStrings(xml: string | undefined): string[] {
+  return parseSharedStringsWithRich(xml).texts;
 }
 
 interface ParsedCellXf {
@@ -250,6 +293,7 @@ function parseWorksheet(
   wsXml: string,
   sharedStrings: string[],
   stylesMeta: ParsedCellXf[],
+  sharedStringsRich: Array<CellRichTextRun[] | null> = [],
 ): ImportedSubtitleSheet {
   const rowTags = wsXml.match(/<row\b[\s\S]*?<\/row>/g) ?? [];
   const parsedRows: Array<{
@@ -258,6 +302,8 @@ function parseWorksheet(
     fills: Array<string | null>;
     fontColors: Array<string | null>;
     bolds: boolean[];
+    formulas: Array<string | null>;
+    richRuns: Array<CellRichTextRun[] | null>;
   }> = [];
   const formulaColCounts = new Map<number, number>();
   let maxCols = 0;
@@ -272,6 +318,8 @@ function parseWorksheet(
     const fills: Array<string | null> = [];
     const fontColors: Array<string | null> = [];
     const bolds: boolean[] = [];
+    const formulas: Array<string | null> = [];
+    const richRuns: Array<CellRichTextRun[] | null> = [];
 
     for (let cPos = 0; cPos < cTags.length; cPos += 1) {
       const cXml = cTags[cPos];
@@ -284,10 +332,12 @@ function parseWorksheet(
       const fontRgb = xf?.fontRgb ?? null;
       const isBold = xf?.bold ?? false;
 
-      const fMatch = /<f(?:\s([^>]*))?>([\s\S]*?)<\/f>/.exec(cXml);
+      let cellFormula: string | null = null;
+      const fMatch = /<f(?:\s([^>]*))?(?:\/>|>([\s\S]*?)<\/f>)/.exec(cXml);
       if (fMatch) {
         const fAttrs = fMatch[1] ?? "";
-        const fText = decodeXmlEntities(fMatch[2]);
+        const fText = decodeXmlEntities((fMatch[2] ?? "").trim());
+        cellFormula = fText ? (fText.startsWith("=") ? fText : `=${fText}`) : "=SHARED_FORMULA";
         if (/\b(?:LEN|SEARCH|LEFT|RIGHT)\s*\(/i.test(fText)) {
           const bonus = /\bt="shared"/.test(fAttrs) ? 5 : 1;
           formulaColCounts.set(colIdx, (formulaColCounts.get(colIdx) ?? 0) + bonus);
@@ -295,10 +345,12 @@ function parseWorksheet(
       }
 
       let val = "";
+      let cellRich: CellRichTextRun[] | null = null;
       if (tAttr === "s") {
         const vStr = /<v>([\s\S]*?)<\/v>/.exec(cXml)?.[1] ?? "";
         const sIdx = parseInt(vStr.trim(), 10);
         val = Number.isNaN(sIdx) ? "" : (sharedStrings[sIdx] ?? "");
+        cellRich = Number.isNaN(sIdx) ? null : (sharedStringsRich[sIdx] ?? null);
       } else if (tAttr === "inlineStr") {
         const tNodes = cXml.match(/<t(?:\s[^>]*)?>[\s\S]*?<\/t>/g) ?? [];
         val = tNodes
@@ -314,15 +366,19 @@ function parseWorksheet(
         fills.push(null);
         fontColors.push(null);
         bolds.push(false);
+        formulas.push(null);
+        richRuns.push(null);
       }
       cells[colIdx] = val;
       fills[colIdx] = fillRgb;
       fontColors[colIdx] = fontRgb;
       bolds[colIdx] = isBold;
+      formulas[colIdx] = cellFormula;
+      richRuns[colIdx] = cellRich;
     }
 
     if (cells.length > maxCols) maxCols = cells.length;
-    parsedRows.push({ excelRow, cells, fills, fontColors, bolds });
+    parsedRows.push({ excelRow, cells, fills, fontColors, bolds, formulas, richRuns });
   }
 
   // Ensure dense rows 1..N (if Row 1 was completely empty and omitted in XML, restore Row 1)
@@ -333,6 +389,8 @@ function parseWorksheet(
       fills: Array(maxCols).fill(null),
       fontColors: Array(maxCols).fill(null),
       bolds: Array(maxCols).fill(false),
+      formulas: Array(maxCols).fill(null),
+      richRuns: Array(maxCols).fill(null),
     });
   }
 
@@ -342,6 +400,8 @@ function parseWorksheet(
       r.fills.push(null);
       r.fontColors.push(null);
       r.bolds.push(false);
+      r.formulas.push(null);
+      r.richRuns.push(null);
     }
   }
 
@@ -362,6 +422,8 @@ export function structureParsedSubtitleSheet(
     fills: Array<string | null>;
     fontColors?: Array<string | null>;
     bolds: boolean[];
+    formulas?: Array<string | null>;
+    richRuns?: Array<CellRichTextRun[] | null>;
   }>,
   detectedFormulaCols: number[],
   meta?: {
@@ -433,6 +495,8 @@ export function structureParsedSubtitleSheet(
       cellFillRgb: r.fills,
       cellFontRgb: r.fontColors ?? Array(maxCols).fill(null),
       cellBold: r.bolds,
+      ...(r.formulas ? { cellFormulas: r.formulas } : {}),
+      ...(r.richRuns ? { cellRichRuns: r.richRuns } : {}),
       isGreenHighlight,
       isGrayHighlight,
     };
@@ -493,6 +557,8 @@ export function detectSubtitleColumnMap(
   const englishCol = findCol(/^english|英文|英语/i);
   const citationCol = findCol(/摘自/i);
   const noteCol = findCol(/^(?:note|备注)$/i);
+  const filterCol = findCol(/筛选列|筛选|分类/i);
+  const audioCol = findCol(/音频|原声/i, /备注|筛选/i);
 
   // Top-priority match for standard template header "Target Language" or "*字幕" (excluding 字幕备注 / 原声 / 音频 / 翻译 / 改点)
   let targetCol = findCol(
@@ -540,6 +606,8 @@ export function detectSubtitleColumnMap(
     targetCol,
     citationCol,
     noteCol,
+    filterCol,
+    audioCol,
   };
 }
 
@@ -554,7 +622,8 @@ export async function parseXlsxToSubtitleWorkbook(
     throw new Error("无效的 .xlsx 文件：缺少 workbook.xml 结构");
   }
 
-  const sharedStrings = parseSharedStrings(entries.get("xl/sharedStrings.xml"));
+  const parsedSs = parseSharedStringsWithRich(entries.get("xl/sharedStrings.xml"));
+  const sharedStrings = parsedSs.texts;
   const stylesMeta = parseStylesMeta(entries.get("xl/styles.xml"));
   const targets = parseWorkbookSheetTargets(workbookXml, relsXml);
   if (targets.length === 0) {
@@ -568,7 +637,7 @@ export async function parseXlsxToSubtitleWorkbook(
     const wsXml = entries.get(t.xmlPath);
     if (!wsXml) continue;
     sheetNames.push(t.name);
-    sheets[t.name] = parseWorksheet(t.name, wsXml, sharedStrings, stylesMeta);
+    sheets[t.name] = parseWorksheet(t.name, wsXml, sharedStrings, stylesMeta, parsedSs.richRuns);
   }
 
   const preferred =

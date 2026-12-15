@@ -1,6 +1,7 @@
 import type { TokenProvider } from "../google/sheets-client";
 import { parseGoogleResourceUrl } from "../google/url-parser";
 import type {
+  CellRichTextRun,
   ImportedSubtitleSheet,
   ImportedSubtitleWorkbook,
   SheetTabCandidate,
@@ -95,7 +96,7 @@ export async function inspectGoogleSpreadsheetTabs(
       sheetId: s.properties?.sheetId ?? idx,
       title,
       hidden: Boolean(s.properties?.hidden),
-      isProcessedOutput: /_已断行(?:_\d+)?$/.test(title),
+      isProcessedOutput: /_(?:已断行|已检查)(?:_\d+)?$/.test(title),
     };
   });
 
@@ -193,7 +194,7 @@ async function fetchViaSheetsApiV4(
   }
 
   const defaultTab =
-    tabs.find((t) => !t.hidden && !/_已断行(?:_\d+)?$/.test(t.title)) ??
+    tabs.find((t) => !t.hidden && !/_(?:已断行|已检查)(?:_\d+)?$/.test(t.title)) ??
     tabs.find((t) => !t.hidden) ??
     tabs[0];
   const targetTab =
@@ -201,7 +202,7 @@ async function fetchViaSheetsApiV4(
 
   const rangeParam = encodeURIComponent(quoteSheetRange(targetTab.title));
   const fields =
-    "sheets(properties(sheetId,title,gridProperties.frozenRowCount),data(columnMetadata(pixelSize,hiddenByUser),rowData(values(formattedValue,userEnteredValue,effectiveFormat(backgroundColor,textFormat(bold,foregroundColor))))))";
+    "sheets(properties(sheetId,title,gridProperties.frozenRowCount),data(columnMetadata(pixelSize,hiddenByUser),rowData(values(formattedValue,userEnteredValue,effectiveFormat(backgroundColor,textFormat(bold,foregroundColor)),textFormatRuns(startIndex,format(bold,foregroundColor))))))";
   const dataUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}?ranges=${rangeParam}&fields=${encodeURIComponent(fields)}`;
 
   const full = await authedSheetsJson<{
@@ -219,6 +220,13 @@ async function fetchViaSheetsApiV4(
                 foregroundColor?: { red?: number; green?: number; blue?: number };
               };
             };
+            textFormatRuns?: Array<{
+              startIndex?: number;
+              format?: {
+                bold?: boolean;
+                foregroundColor?: { red?: number; green?: number; blue?: number };
+              };
+            }>;
           }>;
         }>;
       }>;
@@ -240,19 +248,48 @@ async function fetchViaSheetsApiV4(
     const fills: Array<string | null> = Array(maxCols).fill(null);
     const fontColors: Array<string | null> = Array(maxCols).fill(null);
     const bolds: boolean[] = Array(maxCols).fill(false);
+    const formulas: Array<string | null> = Array(maxCols).fill(null);
+    const richRuns: Array<CellRichTextRun[] | null> = Array(maxCols).fill(null);
 
     (r.values ?? []).forEach((v, cIdx) => {
-      cells[cIdx] = v.formattedValue ?? "";
+      const text = v.formattedValue ?? "";
+      cells[cIdx] = text;
       fills[cIdx] = floatColorToHex6(v.effectiveFormat?.backgroundColor);
-      fontColors[cIdx] = floatColorToHex6(v.effectiveFormat?.textFormat?.foregroundColor);
-      bolds[cIdx] = Boolean(v.effectiveFormat?.textFormat?.bold);
+      const cellFontRgb = floatColorToHex6(v.effectiveFormat?.textFormat?.foregroundColor);
+      const cellBold = Boolean(v.effectiveFormat?.textFormat?.bold);
+      fontColors[cIdx] = cellFontRgb;
+      bolds[cIdx] = cellBold;
       const fVal = v.userEnteredValue?.formulaValue ?? "";
+      formulas[cIdx] = fVal || null;
       if (fVal && /\b(?:LEN|SEARCH|LEFT|RIGHT)\s*\(/i.test(fVal)) {
         formulaColCounts.set(cIdx, (formulaColCounts.get(cIdx) ?? 0) + 1);
       }
+      const rawRuns = v.textFormatRuns;
+      if (rawRuns && rawRuns.length > 0 && text.length > 0) {
+        const runs: CellRichTextRun[] = [];
+        for (let k = 0; k < rawRuns.length; k += 1) {
+          const start = rawRuns[k].startIndex ?? 0;
+          const end = k + 1 < rawRuns.length ? (rawRuns[k + 1].startIndex ?? text.length) : text.length;
+          if (k === 0 && start > 0) {
+            runs.push({ text: text.slice(0, start), bold: cellBold, fontRgb: cellFontRgb });
+          }
+          const sub = text.slice(start, end);
+          if (!sub) continue;
+          const runBold =
+            rawRuns[k].format?.bold !== undefined ? Boolean(rawRuns[k].format?.bold) : cellBold;
+          const runRgb =
+            rawRuns[k].format?.foregroundColor !== undefined
+              ? floatColorToHex6(rawRuns[k].format?.foregroundColor)
+              : cellFontRgb;
+          runs.push({ text: sub, bold: runBold, fontRgb: runRgb });
+        }
+        if (runs.length >= 2) {
+          richRuns[cIdx] = runs;
+        }
+      }
     });
 
-    return { excelRow: rIdx + 1, cells, fills, fontColors, bolds };
+    return { excelRow: rIdx + 1, cells, fills, fontColors, bolds, formulas, richRuns };
   });
 
   const detectedFormulaCols = [...formulaColCounts.entries()]

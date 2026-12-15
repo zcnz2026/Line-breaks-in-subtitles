@@ -4,6 +4,13 @@ import type {
   ImportedSubtitleWorkbook,
   SubtitleLineBreakRun,
 } from "../linebreak/types";
+import {
+  DEFAULT_QA_OPTIONS,
+  type QaBatchItem,
+  type QaModuleId,
+  type QaOptions,
+  type QaRunReport,
+} from "../qa/types";
 import type {
   AiProviderMode,
   FetchedGeminiModelInfo,
@@ -20,10 +27,35 @@ const LEGACY_AI_SETTINGS_KEY = "subtitle_lb_ai_config_v1";
 const UI_PREFS_STORAGE_KEY = "subtitle_lb_ui_prefs_v1";
 const LB_COL_PREFS_STORAGE_KEY = "subtitle_lb_col_prefs_v1";
 
+export type WorkbenchSection = "linebreak" | "qa";
 export type LineBreakWorkMode = "single" | "batch";
+export type QaWorkMode = "single" | "batch";
+export type QaViewMode = "sheet" | "issues";
 export type LineBreakRowFilter = "all" | "changed" | "review" | "special";
+export type QaIssueFilter = "all" | "problems" | "error" | "warn" | "info" | "fixed" | "fixable" | QaModuleId;
 export type TableWrapMode = "nowrap" | "wrap";
 export type TableFontSize = "sm" | "md" | "lg";
+
+export interface QaUiState {
+  mode: QaWorkMode;
+  viewMode: QaViewMode;
+  sourceSheetUrl: string;
+  originalSheetUrl: string;
+  outputSheetUrl: string;
+  masterSheetUrl: string;
+  workbook: ImportedSubtitleWorkbook | null;
+  originalWorkbook: ImportedSubtitleWorkbook | null;
+  langCode: string;
+  options: QaOptions;
+  report: QaRunReport | null;
+  filter: QaIssueFilter;
+  searchQuery: string;
+  batchTitle: string;
+  batchItems: QaBatchItem[];
+  batchInspectingItemId: string | null;
+  batchRunning: boolean;
+  lastWrittenUrl: string;
+}
 
 export interface LineBreakUiState {
   mode: LineBreakWorkMode;
@@ -59,6 +91,7 @@ export interface LineBreakUiState {
 }
 
 export interface AppState {
+  activeSection: WorkbenchSection;
   settings: WorkbenchSettings;
   auth: OAuthSessionInfo;
   aiProviderMode: AiProviderMode;
@@ -78,6 +111,7 @@ export interface AppState {
   tableWrapMode: TableWrapMode;
   tableFontSize: TableFontSize;
   lineBreak: LineBreakUiState;
+  qa: QaUiState;
   busy: boolean;
   progressPercent: number;
   progressText: string;
@@ -182,6 +216,14 @@ function loadSavedAiPrefs(): {
         p.rotation === "paid_first"
           ? p.rotation
           : "round_robin";
+      const loadedModel = (p.model || DEFAULT_GEMINI_MODEL_ID).trim() || DEFAULT_GEMINI_MODEL_ID;
+      const rawReviewModel = (p.reviewModel || "").trim();
+      const safeReviewModel =
+        /^gemini-[4-9](?:$|-)/i.test(loadedModel) &&
+        rawReviewModel &&
+        !/^gemini-[4-9](?:$|-)/i.test(rawReviewModel)
+          ? ""
+          : rawReviewModel;
       return {
         providerMode: parseProviderMode(p.providerMode),
         customBaseUrl: typeof p.customBaseUrl === "string" ? p.customBaseUrl.trim() : "",
@@ -194,8 +236,8 @@ function loadSavedAiPrefs(): {
           typeof p.customConcurrency === "number" && p.customConcurrency >= 0
             ? Math.trunc(p.customConcurrency)
             : 0,
-        model: (p.model || DEFAULT_GEMINI_MODEL_ID).trim() || DEFAULT_GEMINI_MODEL_ID,
-        reviewModel: (p.reviewModel || "").trim(),
+        model: loadedModel,
+        reviewModel: safeReviewModel,
         thinkingLevel: parseThinkingLevel(p.thinkingLevel),
         paidUnlimited: Boolean(p.paidUnlimited),
         rotation: rot,
@@ -215,6 +257,7 @@ function loadSavedAiPrefs(): {
         p.rotation === "paid_first"
           ? p.rotation
           : "round_robin";
+      const legacyRev = (p.reviewModel || "").trim();
       return {
         providerMode: "gemini_official",
         customBaseUrl: "",
@@ -222,7 +265,7 @@ function loadSavedAiPrefs(): {
         customBatchSize: 0,
         customConcurrency: 0,
         model: DEFAULT_GEMINI_MODEL_ID,
-        reviewModel: (p.reviewModel || "").trim(),
+        reviewModel: /^gemini-[4-9](?:$|-)/i.test(legacyRev) ? legacyRev : "",
         thinkingLevel: DEFAULT_GEMINI_THINKING_LEVEL,
         paidUnlimited: Boolean(p.paidUnlimited),
         rotation: rot,
@@ -248,6 +291,7 @@ function loadSavedAiPrefs(): {
 }
 
 function loadSavedUiPrefs(): {
+  activeSection: WorkbenchSection;
   lbMode: LineBreakWorkMode;
   lbLangCode: string;
   lbUseAi: boolean;
@@ -257,6 +301,13 @@ function loadSavedUiPrefs(): {
   lbOutputUrl: string;
   lbMasterUrl: string;
   lbShowLiveLogs: boolean;
+  qaMode: QaWorkMode;
+  qaLangCode: string;
+  qaSourceUrl: string;
+  qaOriginalUrl: string;
+  qaOutputUrl: string;
+  qaMasterUrl: string;
+  qaOptions: QaOptions;
   tableWrapMode: TableWrapMode;
   tableFontSize: TableFontSize;
 } {
@@ -264,7 +315,12 @@ function loadSavedUiPrefs(): {
     const raw = localStorage.getItem(UI_PREFS_STORAGE_KEY);
     if (raw) {
       const p = JSON.parse(raw) as Record<string, unknown>;
+      const rawQaOpts =
+        p.qaOptions && typeof p.qaOptions === "object"
+          ? (p.qaOptions as Partial<QaOptions>)
+          : {};
       return {
+        activeSection: p.activeSection === "qa" ? "qa" : "linebreak",
         lbMode: p.lbMode === "batch" ? "batch" : "single",
         lbLangCode: typeof p.lbLangCode === "string" && p.lbLangCode ? p.lbLangCode : "es",
         lbUseAi: true,
@@ -277,6 +333,13 @@ function loadSavedUiPrefs(): {
         lbOutputUrl: typeof p.lbOutputUrl === "string" ? p.lbOutputUrl : "",
         lbMasterUrl: typeof p.lbMasterUrl === "string" ? p.lbMasterUrl : "",
         lbShowLiveLogs: p.lbShowLiveLogs !== false,
+        qaMode: p.qaMode === "batch" ? "batch" : "single",
+        qaLangCode: typeof p.qaLangCode === "string" && p.qaLangCode ? p.qaLangCode : "ro",
+        qaSourceUrl: typeof p.qaSourceUrl === "string" ? p.qaSourceUrl : "",
+        qaOriginalUrl: typeof p.qaOriginalUrl === "string" ? p.qaOriginalUrl : "",
+        qaOutputUrl: typeof p.qaOutputUrl === "string" ? p.qaOutputUrl : "",
+        qaMasterUrl: typeof p.qaMasterUrl === "string" ? p.qaMasterUrl : "",
+        qaOptions: { ...DEFAULT_QA_OPTIONS, ...rawQaOpts },
         tableWrapMode: p.tableWrapMode === "nowrap" ? "nowrap" : "wrap",
         tableFontSize:
           p.tableFontSize === "sm" || p.tableFontSize === "lg" ? p.tableFontSize : "md",
@@ -286,6 +349,7 @@ function loadSavedUiPrefs(): {
     // ignore
   }
   return {
+    activeSection: "linebreak",
     lbMode: "single",
     lbLangCode: "es",
     lbUseAi: true,
@@ -295,6 +359,13 @@ function loadSavedUiPrefs(): {
     lbOutputUrl: "",
     lbMasterUrl: "",
     lbShowLiveLogs: true,
+    qaMode: "single",
+    qaLangCode: "ro",
+    qaSourceUrl: "",
+    qaOriginalUrl: "",
+    qaOutputUrl: "",
+    qaMasterUrl: "",
+    qaOptions: { ...DEFAULT_QA_OPTIONS },
     tableWrapMode: "wrap",
     tableFontSize: "md",
   };
@@ -305,6 +376,7 @@ const initUi = loadSavedUiPrefs();
 const initColPrefs = loadLineBreakColPrefs();
 
 export const store: AppState = {
+  activeSection: initUi.activeSection,
   settings: loadSavedSettings(),
   auth: {
     hasClientJson: false,
@@ -361,6 +433,26 @@ export const store: AppState = {
     searchQuery: "",
     showLiveLogs: initUi.lbShowLiveLogs,
   },
+  qa: {
+    mode: initUi.qaMode,
+    viewMode: "sheet",
+    sourceSheetUrl: initUi.qaSourceUrl,
+    originalSheetUrl: initUi.qaOriginalUrl,
+    outputSheetUrl: initUi.qaOutputUrl,
+    masterSheetUrl: initUi.qaMasterUrl,
+    workbook: null,
+    originalWorkbook: null,
+    langCode: initUi.qaLangCode,
+    options: initUi.qaOptions,
+    report: null,
+    filter: "all",
+    searchQuery: "",
+    batchTitle: "",
+    batchItems: [],
+    batchInspectingItemId: null,
+    batchRunning: false,
+    lastWrittenUrl: "",
+  },
   busy: false,
   progressPercent: 0,
   progressText: "",
@@ -397,6 +489,7 @@ export function persistWorkbenchPrefs(): void {
     localStorage.setItem(
       UI_PREFS_STORAGE_KEY,
       JSON.stringify({
+        activeSection: store.activeSection,
         lbMode: store.lineBreak.mode,
         lbLangCode: store.lineBreak.langCode,
         lbUseAi: store.lineBreak.useAi,
@@ -406,6 +499,13 @@ export function persistWorkbenchPrefs(): void {
         lbOutputUrl: store.lineBreak.outputSheetUrl,
         lbMasterUrl: store.lineBreak.masterSheetUrl,
         lbShowLiveLogs: store.lineBreak.showLiveLogs,
+        qaMode: store.qa.mode,
+        qaLangCode: store.qa.langCode,
+        qaSourceUrl: store.qa.sourceSheetUrl,
+        qaOriginalUrl: store.qa.originalSheetUrl,
+        qaOutputUrl: store.qa.outputSheetUrl,
+        qaMasterUrl: store.qa.masterSheetUrl,
+        qaOptions: store.qa.options,
         tableWrapMode: store.tableWrapMode,
         tableFontSize: store.tableFontSize,
       }),

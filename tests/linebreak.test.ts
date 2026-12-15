@@ -3,6 +3,7 @@ import {
   extractJsonFromLlmText,
   fetchCustomOpenAiModels,
   fetchLatestGeminiModels,
+  GeminiAbortedError,
   GeminiPoolClient,
   getActiveGeminiModelList,
   normalizeGeminiCustomBaseUrl,
@@ -2367,10 +2368,10 @@ describe("Subtitle Line-Break Engine, Exact Template & Google Sheet IO", () => {
       "https://my-gemini-relay.example.com/v1beta/models/gemini-4-hydrogen:generateContent",
     );
 
-    // 3. Google 503 UNAVAILABLE does NOT consume daily quota and automatically fails over to gemini-3.8-flash!
+    // 3. Google 503 UNAVAILABLE on gemini-4-hydrogen MUST NOT downgrade to gemini-3.8-flash and MUST NOT consume daily quota!
     resetTodayKeyUsage();
-    const k503 = "AQ.Official503FailoverKey_111111111111";
-    const failoverModelsHit: string[] = [];
+    const k503 = "AQ.Official503NoDowngradeKey_11111111";
+    const modelsHitNoFallback: string[] = [];
     const official503Client = new GeminiPoolClient({
       providerMode: "gemini_official",
       apiKeys: [k503],
@@ -2379,8 +2380,79 @@ describe("Subtitle Line-Break Engine, Exact Template & Google Sheet IO", () => {
       retryDelayMs: 5,
       fetchFn: async (inp) => {
         const u = String(inp);
-        failoverModelsHit.push(u);
+        modelsHitNoFallback.push(u);
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: 503,
+              message: "This model is currently experiencing high demand.",
+              status: "UNAVAILABLE",
+            },
+          }),
+          { status: 503 },
+        );
+      },
+    });
+    await expect(
+      official503Client.generateStructuredJson<{ ok: boolean }>({
+        systemInstruction: "Return JSON",
+        userPrompt: "ping",
+        jsonSchema: { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] },
+      }),
+    ).rejects.toThrow(/不降级|高峰拥堵/);
+    expect(modelsHitNoFallback.some((u) => u.includes("gemini-3.8-flash"))).toBe(false);
+    // 503 on gemini-4-hydrogen must NOT increment gemini-4-hydrogen's daily RPD counter!
+    expect(getKeyUsageView(k503, false, "free", "gemini-4-hydrogen").callsToday).toBe(0);
+
+    // 3b. Explicitly configured same-tier Gemini 4 backup (e.g. gemini-4-neon with paid key) IS allowed on 503
+    const k503Paid = "AQ.Official503G4BackupKey_22222222";
+    const g4FailoverHits: string[] = [];
+    const g4FailoverClient = new GeminiPoolClient({
+      providerMode: "gemini_official",
+      apiKeys: [k503Paid],
+      paidUnlimited: true,
+      model: "gemini-4-hydrogen",
+      reviewModel: "gemini-4-neon",
+      rotation: "round_robin",
+      retryDelayMs: 5,
+      fetchFn: async (inp) => {
+        const u = String(inp);
+        g4FailoverHits.push(u);
         if (u.includes("gemini-4-hydrogen")) {
+          return new Response(
+            JSON.stringify({ error: { code: 503, message: "high demand", status: "UNAVAILABLE" } }),
+            { status: 503 },
+          );
+        }
+        return new Response(
+          JSON.stringify({ candidates: [{ content: { parts: [{ text: '{"ok":true}' }] } }] }),
+          { status: 200 },
+        );
+      },
+    });
+    const foRes = await g4FailoverClient.generateStructuredJson<{ ok: boolean }>({
+      systemInstruction: "Return JSON",
+      userPrompt: "ping",
+      jsonSchema: { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] },
+    });
+    expect(foRes.ok).toBe(true);
+    expect(g4FailoverHits.some((u) => u.includes("gemini-4-neon"))).toBe(true);
+    expect(g4FailoverHits.some((u) => u.includes("gemini-3.8-flash"))).toBe(false);
+
+    // 3c. Persistent 503 retry across ALL keys: with 7 keys where the first 5 return 503 and the 6th succeeds,
+    // MUST continue rotating through the pool instead of aborting after 2 keys!
+    resetTodayKeyUsage();
+    const seven503Keys = Array.from({ length: 7 }, (_, i) => `AQ.PersistRetry503_${i}_11111111`);
+    let attemptOnSevenKeys = 0;
+    const seven503Client = new GeminiPoolClient({
+      providerMode: "gemini_official",
+      apiKeys: seven503Keys,
+      model: "gemini-4-hydrogen",
+      rotation: "round_robin",
+      retryDelayMs: 2,
+      fetchFn: async () => {
+        attemptOnSevenKeys += 1;
+        if (attemptOnSevenKeys < 6) {
           return new Response(
             JSON.stringify({
               error: {
@@ -2393,23 +2465,113 @@ describe("Subtitle Line-Break Engine, Exact Template & Google Sheet IO", () => {
           );
         }
         return new Response(
-          JSON.stringify({
-            candidates: [{ content: { parts: [{ text: '{"ok":true}' }] } }],
-          }),
+          JSON.stringify({ candidates: [{ content: { parts: [{ text: '{"ok":true}' }] } }] }),
           { status: 200 },
         );
       },
     });
-    const foRes = await official503Client.generateStructuredJson<{ ok: boolean }>({
+    const resAfter5Fails = await seven503Client.generateStructuredJson<{ ok: boolean }>({
       systemInstruction: "Return JSON",
       userPrompt: "ping",
       jsonSchema: { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] },
     });
-    expect(foRes.ok).toBe(true);
-    expect(failoverModelsHit.some((u) => u.includes("gemini-3.8-flash"))).toBe(true);
-    // 503 on gemini-4-hydrogen must NOT increment gemini-4-hydrogen's daily RPD counter!
-    expect(getKeyUsageView(k503, false, "free", "gemini-4-hydrogen").callsToday).toBe(0);
-    expect(getKeyUsageView(k503, false, "free", "gemini-3.8-flash").callsToday).toBe(1);
+    expect(resAfter5Fails.ok).toBe(true);
+    expect(attemptOnSevenKeys).toBe(6);
+
+    // 3c-2. Persistent retry mode keeps retrying across multiple rounds on 503 until user manually aborts via AbortSignal!
+    resetTodayKeyUsage();
+    const fourPersistKeys = Array.from({ length: 4 }, (_, i) => `AQ.Infinite503Key_${i}_11111111`);
+    const abortCtrl = new AbortController();
+    let persist503Calls = 0;
+    const persistClient = new GeminiPoolClient({
+      providerMode: "gemini_official",
+      apiKeys: fourPersistKeys,
+      model: "gemini-4-hydrogen",
+      rotation: "round_robin",
+      retryDelayMs: 2,
+      persistentRetryOnTransient: true,
+      fetchFn: async () => {
+        persist503Calls += 1;
+        if (persist503Calls >= 10) {
+          // Simulate user clicking "停止" during round 3!
+          abortCtrl.abort();
+        }
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: 503,
+              message: "This model is currently experiencing high demand.",
+              status: "UNAVAILABLE",
+            },
+          }),
+          { status: 503 },
+        );
+      },
+    });
+    await expect(
+      persistClient.generateStructuredJson<{ ok: boolean }>(
+        {
+          systemInstruction: "Return JSON",
+          userPrompt: "ping",
+          jsonSchema: { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] },
+        },
+        { signal: abortCtrl.signal },
+      ),
+    ).rejects.toBeInstanceOf(GeminiAbortedError);
+    expect(persist503Calls).toBe(10);
+
+    // 3d. Long Google 429 message (>260 chars preamble before `free_tier_requests` + `Please retry in 22h34m`)
+    // MUST immediately mark each key `quota_full` on first hit (no 4-round retry spam!)
+    resetTodayKeyUsage();
+    const three429Keys = [
+      "AQ.Long429DailyKey_1_11111111",
+      "AQ.Long429DailyKey_2_22222222",
+      "AQ.Long429DailyKey_3_33333333",
+    ];
+    let long429Calls = 0;
+    const realGoogleLong429 =
+      "You exceeded your current quota, please check your plan and billing details. " +
+      "For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. " +
+      "To monitor your current usage, head to: https://aistudio.google.com/rate-limit. " +
+      "* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, " +
+      "limit: 20, model: gemini-4-hydrogen, description: Generate content requests per day limit exceeded on Free Tier. " +
+      "Please retry in 22h34m26.091438157s.";
+    const long429Client = new GeminiPoolClient({
+      providerMode: "gemini_official",
+      apiKeys: three429Keys,
+      model: "gemini-4-hydrogen",
+      rotation: "round_robin",
+      retryDelayMs: 5,
+      fetchFn: async () => {
+        long429Calls += 1;
+        return new Response(
+          JSON.stringify({ error: { code: 429, message: realGoogleLong429, status: "RESOURCE_EXHAUSTED" } }),
+          { status: 429 },
+        );
+      },
+    });
+    await expect(
+      long429Client.generateStructuredJson<{ ok: boolean }>({
+        systemInstruction: "Return JSON",
+        userPrompt: "ping",
+        jsonSchema: { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] },
+      }),
+    ).rejects.toThrow(/22h34m|20 次免费上限/);
+    // Each of the 3 keys tried exactly ONCE (3 calls total, NOT 12 calls!), and all 3 marked quota_full!
+    expect(long429Calls).toBe(3);
+    for (const k of three429Keys) {
+      expect(getKeyUsageView(k, false, "free", "gemini-4-hydrogen").lastStatus).toBe("quota_full");
+      expect(isKeyOverDailyLimit(k, false, "free", "gemini-4-hydrogen")).toBe(true);
+    }
+    // Immediate subsequent call MUST fail fast with 0 network calls!
+    await expect(
+      long429Client.generateStructuredJson<{ ok: boolean }>({
+        systemInstruction: "Return JSON",
+        userPrompt: "ping2",
+        jsonSchema: { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] },
+      }),
+    ).rejects.toThrow(/20 次上限|20 次免费上限/);
+    expect(long429Calls).toBe(3);
   });
 
   it("tracks persistent daily input/output/thinking tokens across Official Gemini and Custom SSE/JSON APIs and calculates model costs + CSV export", async () => {

@@ -32,6 +32,29 @@ import {
   updateLineBreakScreenText,
 } from "./linebreak-runner";
 import { renderLineBreakStage } from "./linebreak-stage";
+import { renderQaPanel } from "./qa-panel";
+import { mountQaRulesDialog } from "./qa-rules-dialog";
+import {
+  clearQaOriginalWorkbook,
+  executeQaBatchQueue,
+  executeSubtitleQaCheck,
+  exportQaXlsx,
+  importQaBatchMasterFromGoogleUrl,
+  importQaBatchMasterLocalFile,
+  importQaFromGoogleUrl,
+  importQaLocalFile,
+  importQaOriginalFromGoogleUrl,
+  importQaOriginalLocalFile,
+  inspectQaBatchItem,
+  pauseActiveQaRun,
+  sendCurrentLineBreakWorkbookToQa,
+  setAllSafeQaFixes,
+  switchQaSheet,
+  syncQaToGoogleSheet,
+  toggleQaIssueFix,
+  writeQaBatchItemToGoogleSheet,
+} from "./qa-runner-controller";
+import { renderQaStage } from "./qa-stage";
 import { mountSettingsDialog } from "./settings-dialog";
 import { notifyStateChanged, store, subscribeState } from "./state";
 import { mountUsageStatsDialog } from "./usage-stats-dialog";
@@ -94,11 +117,13 @@ export async function mountWorkbenchApp(appRoot: HTMLElement): Promise<void> {
 
   const { openOAuthDialog, openGeminiDialog } = mountAuthDialogs(appRoot);
   const { openLineBreakRulesDialog } = mountLineBreakRulesDialog(appRoot);
+  const { openQaRulesDialog } = mountQaRulesDialog(appRoot);
   const { openUsageStatsDialog } = mountUsageStatsDialog(appRoot);
   const { openSettingsDialog } = mountSettingsDialog(appRoot, {
     openOAuthDialog,
     openGeminiDialog,
     openLineBreakRulesDialog: () => openLineBreakRulesDialog(),
+    openQaRulesDialog,
     openUsageStatsDialog,
   });
 
@@ -111,6 +136,45 @@ export async function mountWorkbenchApp(appRoot: HTMLElement): Promise<void> {
       openLineBreakRulesDialog: () => openLineBreakRulesDialog(),
       openUsageStatsDialog,
     });
+
+    if (store.activeSection === "qa") {
+      slotJump.innerHTML = "";
+      renderQaPanel(slotLbRail, {
+        onLoadGoogleSheet: () => void importQaFromGoogleUrl(),
+        onImportFile: (file) => void importQaLocalFile(file),
+        onSwitchSheet: switchQaSheet,
+        onSendFromLineBreak: sendCurrentLineBreakWorkbookToQa,
+        onLoadOriginalGoogle: () => void importQaOriginalFromGoogleUrl(),
+        onImportOriginalFile: (file) => void importQaOriginalLocalFile(file),
+        onClearOriginal: clearQaOriginalWorkbook,
+        onRunQa: () => void executeSubtitleQaCheck(),
+        onPauseQa: pauseActiveQaRun,
+        onSyncGoogleSheet: () => void syncQaToGoogleSheet(),
+        onExportXlsx: exportQaXlsx,
+        onLoadBatchMaster: () => void importQaBatchMasterFromGoogleUrl(),
+        onImportBatchMasterFile: (file) => void importQaBatchMasterLocalFile(file),
+        onRunBatchAll: (autoWrite) => void executeQaBatchQueue({ autoWrite }),
+        onOpenGeminiDialog: openGeminiDialog,
+        onOpenQaRulesDialog: openQaRulesDialog,
+      });
+
+      renderQaStage(slotLbStage, {
+        onRunQa: () => void executeSubtitleQaCheck(),
+        onPauseQa: pauseActiveQaRun,
+        onSyncGoogleSheet: () => void syncQaToGoogleSheet(),
+        onExportXlsx: exportQaXlsx,
+        onOpenQaRulesDialog: openQaRulesDialog,
+        onToggleIssueFix: toggleQaIssueFix,
+        onAcceptAllSafeFixes: () => setAllSafeQaFixes(true),
+        onRejectAllFixes: () => setAllSafeQaFixes(false),
+        onRunSingleBatchItem: (itemId) => void executeQaBatchQueue({ singleItemId: itemId }),
+        onWriteSingleBatchItem: (itemId) => void writeQaBatchItemToGoogleSheet(itemId),
+        onInspectBatchItem: inspectQaBatchItem,
+      });
+
+      installDialogLightDismissFallback(document);
+      return;
+    }
 
     if (store.lineBreak.workbook) {
       slotJump.innerHTML = `

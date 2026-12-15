@@ -1,4 +1,8 @@
-import { GeminiPoolExhaustedError, type GeminiPoolClient } from "../ai/gemini-client";
+import {
+  GeminiAbortedError,
+  GeminiPoolExhaustedError,
+  type GeminiPoolClient,
+} from "../ai/gemini-client";
 import { diagLog } from "../platform/diag-log";
 import { computePlanConfidence, isAgentOverrideSafe, parseBrokenScreensToPlan } from "./agent-review";
 import {
@@ -287,6 +291,7 @@ async function callGeminiBatch(
   measurer: SubtitleMeasurer,
   gemini: GeminiPoolClient,
   repairReasons?: Map<string, string>,
+  signal?: AbortSignal,
 ): Promise<Map<string, IndexBreakPlan>> {
   const sys = buildSystemInstruction(spec, measurer);
   const passageBlock = repairReasons ? "" : buildContinuousPassageBlock(batch, sheet);
@@ -313,7 +318,10 @@ async function callGeminiBatch(
         .join("\n\n"),
       jsonSchema: AI_LINEBREAK_SCHEMA,
     },
-    repairReasons ? { useReviewModel: true } : undefined,
+    {
+      ...(repairReasons ? { useReviewModel: true } : {}),
+      signal,
+    },
   );
 
   const map = new Map<string, IndexBreakPlan>();
@@ -806,21 +814,41 @@ export async function runSubtitleLineBreakPipeline(
         let aiMap = new Map<string, IndexBreakPlan>();
         let primaryCallSucceeded = false;
         try {
-          aiMap = await callGeminiBatch(batch, sheet, langSpec, measurer, geminiClient);
+          aiMap = await callGeminiBatch(batch, sheet, langSpec, measurer, geminiClient, undefined, options.signal);
           primaryCallSucceeded = true;
         } catch (firstErr) {
+          if (firstErr instanceof GeminiAbortedError || options.signal?.aborted) {
+            fatalPauseErr = new LineBreakPausedError({
+              message: `已手动暂停（已完成 ${completedRows}/${totalAiTarget} 条长句断行，可随时继续）`,
+              completedAiRows: completedRows,
+              totalAiRows: totalAiTarget,
+              isKeyError: false,
+              partialAiCache: liveAiCache,
+            });
+            return;
+          }
           // If a large batch timed out or reset on constrained schema decoding, split in half and retry once
           const firstMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
           let recoveredBySplit = false;
           if (batch.length >= 6 && /504|超时|timeout|fetch failed|500|503/i.test(firstMsg)) {
             try {
               const mid = Math.ceil(batch.length / 2);
-              const m1 = await callGeminiBatch(batch.slice(0, mid), sheet, langSpec, measurer, geminiClient);
-              const m2 = await callGeminiBatch(batch.slice(mid), sheet, langSpec, measurer, geminiClient);
+              const m1 = await callGeminiBatch(batch.slice(0, mid), sheet, langSpec, measurer, geminiClient, undefined, options.signal);
+              const m2 = await callGeminiBatch(batch.slice(mid), sheet, langSpec, measurer, geminiClient, undefined, options.signal);
               aiMap = new Map([...m1, ...m2]);
               recoveredBySplit = true;
               primaryCallSucceeded = true;
-            } catch {
+            } catch (splitErr) {
+              if (splitErr instanceof GeminiAbortedError || options.signal?.aborted) {
+                fatalPauseErr = new LineBreakPausedError({
+                  message: `已手动暂停（已完成 ${completedRows}/${totalAiTarget} 条长句断行，可随时继续）`,
+                  completedAiRows: completedRows,
+                  totalAiRows: totalAiTarget,
+                  isKeyError: false,
+                  partialAiCache: liveAiCache,
+                });
+                return;
+              }
               recoveredBySplit = false;
             }
           }
@@ -903,6 +931,7 @@ export async function runSubtitleLineBreakPipeline(
               measurer,
               geminiClient,
               repairReasons,
+              options.signal,
             );
             let repairedOkCount = 0;
             for (const rItem of repairTargets) {
