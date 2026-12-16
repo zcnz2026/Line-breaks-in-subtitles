@@ -2929,4 +2929,53 @@ describe("Subtitle Line-Break Engine, Exact Template & Google Sheet IO", () => {
     );
     expect(srAiRun.results[1].status).toBe("soft_kept_single");
   });
+
+  it("enforces Indonesian ep39 optimizations: 85-89 compact same-screen, 48-49 normal '@', vocative comma, church+city binding, and <=46 preference over 50-char cushion", async () => {
+    const idSpec = resolveLineBreakSpec("id");
+    const csv = [
+      "Line,In Time,Out Time,Character,Chinese,English,Target Language",
+      // 1) 87-char single-clause sentence: MUST stay on 1 screen (45@41) instead of 13-char stub "aku berbohong"
+      '615,00:01:00:00,00:01:04:00,Host,为了得到别人的高看，,I lied and claimed...,aku berbohong dan mengaku sudah menyelesaikan tugas yang jelas-jelas belum kuselesaikan',
+      // 2) 89-char single-clause sentence: MUST stay on 1 screen (44@44)
+      '642,00:01:05:00,00:01:09:00,Host,弟兄姊妹在一起彼此分享经历和收获，,where brothers...,di mana saudara-saudari dapat saling berbagi pengalaman dan hal-hal yang telah diperoleh.',
+      // 3) 49-char normal sentence (no proper noun): MUST break with '@' instead of soft-keeping 49
+      '483,00:01:10:00,00:01:13:00,Host,甚至我还想完全超越别人，,I even wanted...,Aku bahkan ingin sepenuhnya melampaui orang lain.',
+      // 4) 48-char normal sentence: MUST break with '@'
+      '541,00:01:14:00,00:01:17:00,Host,而是为了得到别人的高看。,but to be highly regarded...,melainkan agar dipandang tinggi oleh orang lain.',
+      // 5) Vocative comma "Saudara-saudari," breaks right after comma (16@36)
+      '639,00:01:18:00,00:01:21:00,Host,弟兄姊妹，我们的聚会接近尾声了，,Brothers and sisters...,"Saudara-saudari, pertemuan kita akan segera berakhir."',
+      // 6) Church name + city intact on line 2 ("Umat Kristen dari@Gereja Tuhan Yang Mahakuasa Braga, Portugal,")
+      '655,00:01:22:00,00:01:25:00,Host,葡萄牙・布拉加全能神教会的基督徒，,The Christians...,"Umat Kristen dari Gereja Tuhan Yang Mahakuasa Braga, Portugal,"',
+      // 7) Verb-object "mendapat manfaat" & collocation "kesaksian pengalaman" stay intact across screens
+      '597,00:01:26:00,00:01:30:00,Host,确实，通过约米姊妹的经历见证，,Indeed...,Benar. Saya rasa semua orang bisa mendapat manfaat dari kesaksian pengalaman Saudari Yomi.',
+      // 8) 74-char sentence prefers balanced <=46 ("31@42") over 50@23 over-limit
+      '533,00:01:31:00,00:01:34:00,Host,都是围绕有好的名誉、高的地位，,it all revolves around...,semuanya berpusat pada memiliki reputasi yang baik dan status yang tinggi.',
+    ].join("\n");
+
+    const wb = parseCsvToSubtitleWorkbook(csv, "id39_opt.csv");
+    const run = await runSubtitleLineBreakPipeline(wb.sheets[wb.activeSheetName], idSpec, {
+      useAi: false,
+    });
+
+    expect(run.results[0].screens.map((s) => s.text)).toEqual([
+      "aku berbohong dan mengaku sudah menyelesaikan@tugas yang jelas-jelas belum kuselesaikan",
+    ]);
+    expect(run.results[1].screens.map((s) => s.text)).toEqual([
+      "di mana saudara-saudari dapat saling berbagi@pengalaman dan hal-hal yang telah diperoleh.",
+    ]);
+    expect(run.results[2].screens[0].hasAt).toBe(true);
+    expect(run.results[2].screens[0].exceedsSingleLimit).toBe(false);
+    expect(run.results[3].screens[0].text).toBe("melainkan agar dipandang tinggi@oleh orang lain.");
+    expect(run.results[4].screens[0].text).toBe("Saudara-saudari,@pertemuan kita akan segera berakhir.");
+    expect(run.results[5].screens[0].text).toBe(
+      "Umat Kristen dari@Gereja Tuhan Yang Mahakuasa Braga, Portugal,",
+    );
+    expect(run.results[6].screens.map((s) => s.text)).toEqual([
+      "Benar. Saya rasa semua orang@bisa mendapat manfaat",
+      "dari kesaksian pengalaman Saudari Yomi.",
+    ]);
+    expect(run.results[7].screens[0].text).toBe(
+      "semuanya berpusat pada memiliki@reputasi yang baik dan status yang tinggi.",
+    );
+  });
 });

@@ -869,6 +869,7 @@ function linguisticBreakBonus(tokens: SubtitleToken[], splitIdx: number, spec: L
       ((leftWordRaw === "Gereja" && rightWordRaw === "Tuhan" && nextLower === "yang") ||
         (leftWordRaw === "Tuhan" && rightWordRaw === "Yang" && nextLower.startsWith("mahakuasa")) ||
         (leftWordRaw === "Yang" && rightWordRaw.startsWith("Mahakuasa")) ||
+        (leftLower === "mahakuasa" && /^\p{Lu}/u.test(rightWordRaw)) ||
         (leftLower === "nyanyikan" && rightLower === "bersama") ||
         (/^(?:orang|didikan|hal|siapa|apa)$/u.test(leftLower) && rightLower === "yang"))
     ) {
@@ -902,7 +903,18 @@ function linguisticBreakBonus(tokens: SubtitleToken[], splitIdx: number, spec: L
         (leftLower === "tanggung" && rightLower === "jawab") ||
         (leftLower === "kerja" && rightLower === "sama") ||
         (leftLower === "sudut" && rightLower === "pandang") ||
-        (leftLower === "jalan" && rightLower === "keluar") ||
+        (leftLower === "jalan" && (rightLower === "keluar" || rightLower === "masuk")) ||
+        (leftLower === "kemampuan" && rightLower === "kerja") ||
+        (leftLower === "kesaksian" && rightLower === "pengalaman") ||
+        ((leftLower === "mendapat" || leftLower === "mendapatkan") &&
+          /^(?:manfaat|hasil|perkenan|keselamatan|berkat|pujian|penghargaan|sesuatu)$/u.test(rightLower)) ||
+        (leftLower === "luar" && rightLower === "biasa") ||
+        (leftLower === "manusia" && rightLower === "super") ||
+        (leftLower === "tokoh" && rightLower === "besar") ||
+        (leftLower === "orang" && (rightLower === "biasa" || rightLower === "lain" || rightLower === "baru")) ||
+        (leftLower === "saling" && /^(?:me|ber|ter)/u.test(rightLower)) ||
+        ((leftLower === "dipandang" || leftLower === "memandang") && rightLower === "tinggi") ||
+        (leftLower === "merasa" && /^(?:puas|senang|bangga|takut|malu|bersalah)$/u.test(rightLower)) ||
         (leftLower === "roh" && rightLower === "kudus") ||
         (leftLower === "juru" && rightLower === "selamat") ||
         (leftLower === "anak" && rightLower === "domba") ||
@@ -1249,14 +1261,22 @@ function findBestAtInsideRange(
       score -= 220;
     }
     // Across all standard 46/84 alphabet languages, discourage extreme asymmetric 1-screen splits (e.g. 10@40 "Certa manhã,@..." or 45@11 "...@is vervuld.")
-    // when NOT opening direct speech so secondary balanced constituents (22@28, 27@31) win naturally!
+    // when NOT opening direct speech or a direct vocative address ("Saudara-saudari,@...") so secondary balanced constituents win naturally!
+    const isVocativeCommaK =
+      isCommaBreakK &&
+      mL >= 15 &&
+      /^(?:saudara-saudari|teman-teman|rekan-rekan|bapak-ibu|hermanos|brothers|fratelli|frères|irmãos|brüder)/iu.test(
+        sliceStr.trim(),
+      );
     if (
       measurer.spec.mode === "char" &&
       !measurer.spec.isJapanese &&
       measurer.singleLimit >= 44 &&
       !isSentEndK
     ) {
-      if (mL <= 16 && mR >= 31 && !/^[¿¡"“«„]/u.test(tokens[k].text.trim())) {
+      if (isVocativeCommaK) {
+        score += 18;
+      } else if (mL <= 16 && mR >= 31 && !/^[¿¡"“«„]/u.test(tokens[k].text.trim())) {
         score -= mL <= 12 && mR >= 35 ? 44 : 32;
       } else if (mR <= 13 && mL >= 34) {
         score -= 32;
@@ -1271,13 +1291,13 @@ function findBestAtInsideRange(
       if (charPhraseCushion) {
         const isMajorSyntacticCushion =
           (isCommaBreakK && mL >= 18 && mR >= 18 && maxSide <= phraseCushionCap) ||
-          (maxSide <= 48 && minSide >= 20 && lingScore >= 30);
+          (measurer.spec.code === "es" && maxSide <= 48 && minSide >= 20 && lingScore >= 30);
         if (mL <= 17 && mR > cap && !/^[¿¡"“«„]/u.test(tokens[k].text.trim())) {
           score -= 94 + (maxSide - cap) * 6;
         } else if (isMajorSyntacticCushion) {
           score -= 10 + (maxSide - cap) * 6;
         } else {
-          score -= 46 + (maxSide - cap) * 6;
+          score -= (measurer.spec.code === "es" ? 46 : 64) + (maxSide - cap) * 8;
         }
       } else {
         score -= 400 + Math.max(0, mL - cap, mR - cap) * 20;
@@ -1533,16 +1553,23 @@ export function solveOptimalBreakDeterministic(
             return { screenEnds: [n], atSplits: [strictOne.atIdx], compactSameScreen: true };
           }
         } else {
-          // Across all other 46/84 languages (de, pt, pl, sr, bg, nl, hu, id...):
-          // >84 sentences WITH any internal comma/dash or clean 2-clause split (both >= 24 chars & lingBonus >= 24) MUST split into 2 screens!
-          // Only genuinely indivisible single-clause sentences without internal comma/dash stay on 1 screen.
+          // Across all other 46/84 languages (id, pt, fr, it, ro, de, pl, sr, bg, nl, hu...):
+          // Keep compact 85..89 single-clause sentences on 1 screen whenever BOTH halves fit strictly <= singleLimit (e.g. 41@43, 44@44, 45@41)
+          // and either (a) no internal comma/dash exists (preventing choppy 13-char stubs like "aku berbohong"), OR
+          // (b) '@' itself lands cleanly on the comma without an adversative clause, OR
+          // (c) splitting into 2 screens would leave a short <26-char stub screen.
           const hasAnyInternalCommaOrDash = /[,，、\u2014\u2013]/u.test(fullText.slice(0, -2));
-          const hasCleanTwoClauseSplit =
-            twoPlan.allValid &&
-            minSeg >= 24 &&
-            splitTok > 0 &&
-            linguisticBreakBonus(tokens, splitTok, measurer.spec) >= 24;
-          if (!hasAnyInternalCommaOrDash && !hasCleanTwoClauseSplit && bothStrict46) {
+          const isStrongAdversative =
+            splitHasComma &&
+            /^(?:tetapi|melainkan|namun|sedangkan|mas|porém|contudo|mais|ma|dar|însă|aber|jedoch|sondern|ale|ali|но|ама)$/u.test(
+              splitNextLow,
+            );
+          if (
+            bothStrict46 &&
+            totalM <= 89 &&
+            !isStrongAdversative &&
+            (!hasAnyInternalCommaOrDash || atLandsOnComma || minSeg < 26)
+          ) {
             return { screenEnds: [n], atSplits: [strictOne.atIdx], compactSameScreen: true };
           }
         }

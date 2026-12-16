@@ -192,14 +192,14 @@ function buildSystemInstruction(spec: LineBreakLanguageSpec, measurer: SubtitleM
         `1. **【第一原则·绝对底线】最小紧密意群与专名绝不可拆（宁可单行微超至 ${phraseCushionCap} 或分两屏，绝不拆词组）**：`,
         `   - 严禁拆散：神圣称谓与教会/栏目专名（“全能神”、“全能神教会”、《节目标题/书名》、政府机构名）、语法强绑定结构（反身动词如保加语 \`страхувайки се\`、后置物主词如 \`съпругата ми / дома си\`、第二位置附着词如塞语 \`osuđena je\`、后置动词前缀如马扎尔语 \`nem ismerhetik meg / vett észre\`、荷兰语 \`gerust zijn\` 与可分动词小词、带点号的序数日期如 \`10. decembra 2025. godine\`、复合介词与名形固定搭配）。`,
         `   - 严禁将冠词、前置介词、从句连词、否定词、助动词孤立留在行尾或上一屏末尾（注：引导引号/大写专名标题的介词如 \`volumen uno de@"La Palabra..."\`、\`Selamat datang di@Kerajaan...\`，以及荷语/印尼语主句动词后的 \`besefte dat@...\` / \`berpikir bahwa@...\` 允许留在上行末尾使上下行匀称）。`,
-        `   - **单行 ${measurer.singleLimit} 弹性保护准则（单行上限 = ${measurer.singleLimit}；同屏双行总上限 = ${measurer.doubleLimit}）**：常规单行目标 ≤ ${measurer.singleLimit}；但当整屏总长 ≤ ${measurer.doubleLimit}，且把 @ 强压进 ≤ ${measurer.singleLimit} 会拆破专有名词或固定词组时，**允许其中一行放宽至 ${measurer.singleLimit + 1}~${phraseCushionCap} 字符**，绝不要为了卡 1~4 个字符而把 @ 硬塞进词组内部！`,
-        `2. **【第二原则·分屏红线】单屏总长严控 ≤ ${measurer.doubleLimit}；超 ${measurer.doubleLimit} 必分两屏，未超 ${measurer.doubleLimit} 不碎拆**：`,
-        `   - **超 ${measurer.doubleLimit} 必分两屏**：凡总长 > ${measurer.doubleLimit}（如 85~95 字符），只要句内含逗号、破折号、并列连词、主从句或状语分界，**一律按顶层句法块拆成 2 屏**！（仅当全句无任何句内标点且强拆必撕裂单一核心词组、同时 @ 前后均严格 ≤ ${measurer.singleLimit} 时，才可设 \`compactSameScreen: true\` 保 1 屏）。`,
-        `   - **未超 ${measurer.doubleLimit} 尽量保同屏双行**：总长 ≤ ${measurer.doubleLimit} 且无句中句末标点（\`. ? ! ;\`）的完整单句，优先保留在 **1 屏双行**（加 1 个 @），绝不要把 55~80 字符的紧凑单句无故拆成琐碎两屏（仅当 75~${measurer.doubleLimit} 字符含两个独立并列分句且同屏会导致宾语与后句串句，或大逗号一侧 > ${phraseCushionCap} 无法同屏落 @ 时，才顺分句边界拆 2 屏）。`,
+        `   - **单行 ${measurer.singleLimit} 严格优先（单行上限 = ${measurer.singleLimit}；同屏双行总上限 = ${measurer.doubleLimit}）**：常规单行**优先寻找 @ 前后均 ≤ ${measurer.singleLimit} 的自然意群切点**！仅当 ≤ ${measurer.singleLimit} 范围内**确实找不到任何不拆碎专有名词/核心固定词组的切点**（或在逗号处仅微超 1~2 字至 47~48）时，才允许放宽至 ${measurer.singleLimit + 1}~${phraseCushionCap} 字符；只要存在 ≤ ${measurer.singleLimit} 且均衡的合理意群切点（如 \`31@42\`、\`33@40\`、\`38@45\`），就不要放任单行超到 47~50！`,
+        `2. **【第二原则·分屏红线】紧凑单句优先保同屏，严防碎拆**：`,
+        `   - **85~89 紧凑单句优先保 1 屏双行**：总长在 ${measurer.doubleLimit + 1}~89 字符且无句中独立句末标点时，**只要存在 @ 前后均严格 ≤ ${measurer.singleLimit} 的自然意群切点（如 \`41@43\`、\`44@44\`、\`45@41\`、或逗号处 \`37@46\`），优先设 \`compactSameScreen: true\` 保留在 1 屏双行**，严禁为卡 ${measurer.doubleLimit} 强拆出 < 22 字的碎头屏（如 13 字 \`aku berbohong\`）！仅当总长 > 89、或 1 屏无论怎么断都会超 ${measurer.singleLimit}、或含强转折/独立分句时才拆 2 屏。`,
+        `   - **未超 ${measurer.doubleLimit} 尽量保同屏双行，110~140 长句优先 2 屏不碎成 3 个单行屏**：总长 ≤ ${measurer.doubleLimit} 且无句中句末标点（\`. ? ! ;\`）的完整单句，优先保留在 **1 屏双行**（加 1 个 @），绝不要把 55~84 字符的紧凑单句无故拆成琐碎两屏；110~140 字符长句若能拆为 2 屏（如 1 屏双行 ≤84 + 1 屏单行 ≤46）且每行 ≤ ${measurer.singleLimit}，优先 2 屏而非 3 个单行屏。`,
         `   - **严禁句中独立句末标点同屏（禁 .@ / ?@ / !@）**：句中含独立句号/问号/叹号构成前后两句完整话时（注意排除缩写 \`Vol. / г.\` 及序数日期点号 \`2025. godine / 10. Oktober\`！），必须拆成 2 屏。`,
         `3. **【第三原则·同屏匀称美学】大语法切点若导致前后差距悬殊，必须主动退求“次级意群均衡点”**：`,
         `   - **同屏匀称度准则（消灭“差距大不美观”）**：同屏双行理想短行 ≥ 18 字符、短行/长行比例 ≥ 0.55（两行字数差尽量 ≤ 16 字符）。在总长 48~76 的同屏双行中，**严禁切出短行 ≤ 15 字符且短长比 < 0.42（两行相差 > 22 字符，如 \`10@40\`、\`12@45\`、\`45@11\`）的悬殊断行**（唯一例外：冒号/引号直接引语或确无任何不破词组的次级切点）。`,
-        `   - **${measurer.singleLimit + 1}~${measurer.softNoBreakLimit} 软免断准则**：总长在 ${measurer.singleLimit + 1}~${measurer.softNoBreakLimit} 的单句，若句中有匀称自然的意群切点（如 \`24@24\`）则正常加 @；**若怎么断都会导致前后差距悬殊（短侧 < 16 字符，如 \`Selain itu,@...\` 11@35、\`108 от които@...\` 12@34）或拆破词组，直接不加 @（设 \`atSplits: [null]\` 保持单行）**！`,
+        `   - **${measurer.singleLimit + 1}~${measurer.softNoBreakLimit} 软免断准则（严格慎用）**：总长在 ${measurer.singleLimit + 1}~${measurer.softNoBreakLimit} 的普通单句，**只要句中有自然且短侧 ≥ 16 字符的意群切点（如 \`27@21\`、\`31@16\`），必须正常加 @**！只有当怎么断都会切出 < 16 字极短尾巴（如 \`Selain itu,@...\` 11@35）或撕裂专名/书名时，才可设 \`atSplits: [null]\` 保持单行。`,
         `4. **【必须掌握的人工审校六大实战技巧】**：`,
         `   - **技巧1（治头轻脚重 10@40）越过句首短状语/短主语**：句首短状语或单字主语 ≤ 15 字（如 \`Por ejemplo,\`、\`Certa manhã,\`、\`Mozambique\`、\`Hari ini,\`、\`W tamtym czasie\`、\`Pas later,\`）在同屏双行中**必须跳过该句首逗号/词界**，把后面的主语（或主语+动词）吸纳进上行，改在主谓之间或动宾/修饰语之间均衡切开（如 \`Certa manhã, duas policiais@amarraram nossas mãos com corda\` 27@31，严禁 \`Certa manhã,@duas policiais...\` 12@46）！`,
         `   - **技巧2（治短主句从句 11@42）越过短主句进入从句内部再断**：当主句极短 ≤ 16 字（如 \`Grozili, że...\`、\`Wiedziałem, że...\`、\`Um homem disse que...\`、\`Solía pensar que...\`），不要在 \`que/że/dat\` 前一刀切，而是**把连词及从句主语/前半小句吸纳进第一行**，在从句内部的谓语或宾语处切开（如 \`Grozili, że jeśli nie podpiszemy@„Trzech oświadczeń”,\` 32@20、\`Um homem disse que podia@mexer os pauzinhos para nós,\` 24@28；关系从句则断在先行词之后、关系代词 \`die/ko/koji/yang\` 之前，但严禁拆开短泛指词 \`orang@yang / didikan@yang\`）。`,
@@ -236,6 +236,14 @@ function buildSystemInstruction(spec: LineBreakLanguageSpec, measurer: SubtitleM
       : []),
     ...(spec.customPromptRule
       ? [`6. **${spec.name}专属补充断行要求（最高优先级执行）**：\n   ${spec.customPromptRule}`]
+      : []),
+    ...(spec.code === "id"
+      ? [
+          `7. **印尼语纯文本终审细则**：`,
+          `   - 【称呼逗号优先落 @】句首称呼逗号（如 \`Saudara-saudari,@pertemuan kita akan segera berakhir.\`、\`Teman-teman,@...\`）属于完整独立呼语，优先顺逗号后落 @，不要忽略逗号拆断后面的主谓结构。`,
+          `   - 【严格保护核心词组与专名】严禁拆开教会全名与地名（\`Gereja Tuhan Yang Mahakuasa Braga, Portugal\` 整体置于同行，可在 \`dari@Gereja...\` 处断）、严禁拆开动宾与固定双词搭配（\`mendapat manfaat\`、\`kesaksian pengalaman\`、\`jalan masuk kehidupan\`、\`manusia super\`、\`orang biasa\`、\`luar biasa\`、\`tanggung jawab\`、\`kerja sama\`、\`orang-orang baru\`）。`,
+          `   - 【85~89 紧凑单句保 1 屏 & 控 ≤46】84~89 字无独立句末标点且存在 @ 前后均 ≤46 切点时优先保 1 屏（如 \`41@43\`、\`44@44\`、\`45@41\`），严禁拆出 <20 字碎头屏（如 \`aku berbohong\`）；存在 ≤46 均衡切点（如 \`31@42\`、\`33@40\`、\`38@45\`）时优先控在 ≤46，不轻易放任 48~50 超字。`,
+        ]
       : []),
     ...(spec.code === "es"
       ? [
@@ -424,6 +432,41 @@ function validateAiPlanAgainstRedlines(
   }
 
   const isMulti = rawScreens.length > 1;
+  // Guard against choppy <20-char stub splits on 85..89 single-sentence lines when a clean both-<=46 1-screen split exists!
+  if (
+    !isRepairConfirmation &&
+    langSpec.mode === "char" &&
+    !langSpec.isJapanese &&
+    isMulti &&
+    rawScreens.length === 2 &&
+    !item.hasTwoSentences &&
+    item.totalMeasured <= 89
+  ) {
+    const s0Len = measurer.measure(rawScreens[0].replace(/@/g, ""));
+    const s1Len = measurer.measure(rawScreens[1].replace(/@/g, ""));
+    if (Math.min(s0Len, s1Len) < 20) {
+      for (let candAt = 1; candAt < n; candAt += 1) {
+        const candStr = renderTokenSlice(item.tokens, 0, n, candAt, langSpec);
+        const cm = measurer.analyzeScreen(candStr);
+        if (
+          cm.hasAt &&
+          (cm.measuredBeforeAt ?? 999) <= measurer.singleLimit &&
+          (cm.measuredAfterAt ?? 999) <= measurer.singleLimit &&
+          Math.min(cm.measuredBeforeAt ?? 0, cm.measuredAfterAt ?? 0) >= 24
+        ) {
+          const testPlan = parseBrokenScreensToPlan(item.tokens, [candStr], langSpec);
+          if (testPlan && isAgentOverrideSafe(item.tokens, testPlan, [candStr], measurer)) {
+            return {
+              accepted: false,
+              finalized: detFinal,
+              violationReason: `该句总长 ${item.totalMeasured} 拆 2 屏后出现了过碎短屏（${Math.min(s0Len, s1Len)} 字），但同屏双行即可全部 ≤ ${measurer.singleLimit}（例如 ${cm.measuredBeforeAt}@${cm.measuredAfterAt}），请设 compactSameScreen: true 合并回 1 屏双行！`,
+            };
+          }
+        }
+      }
+    }
+  }
+
   const phraseCushionCap = langSpec.mode === "char" ? measurer.softNoBreakLimit + 1 : measurer.softNoBreakLimit;
   for (let sIdx = 0; sIdx < rawScreens.length; sIdx += 1) {
     const sc = measurer.analyzeScreen(rawScreens[sIdx]);
@@ -433,6 +476,37 @@ function validateAiPlanAgainstRedlines(
         finalized: detFinal,
         violationReason: `第 ${sIdx + 1} 屏长度为 ${sc.measuredTotal} 且未填 @（上限 ${isMulti ? measurer.singleLimit : measurer.softNoBreakLimit}），必须在该屏完整意群处加 @ 或重新调整分屏点（上次方案：${rawScreens.join(" || ")}）。`,
       };
+    }
+    // For 47..49 single-screen lines without '@' and without short leading comma stub, require '@' if a clean balanced <=46 break exists
+    if (
+      !isRepairConfirmation &&
+      !isMulti &&
+      !sc.hasAt &&
+      langSpec.mode === "char" &&
+      !langSpec.isJapanese &&
+      sc.measuredTotal > measurer.singleLimit &&
+      sc.measuredTotal <= measurer.softNoBreakLimit
+    ) {
+      const startsWithShortCommaClause = /^[^,，]{1,15}[,，]/u.test(rawScreens[0]);
+      if (!startsWithShortCommaClause) {
+        const detCand = solveOptimalBreakDeterministic(item.tokens, measurer, item.rowCtx);
+        if (detCand.screenEnds.length === 1 && detCand.atSplits[0] !== null) {
+          const detStr = renderTokenSlice(item.tokens, 0, n, detCand.atSplits[0], langSpec);
+          const dm = measurer.analyzeScreen(detStr);
+          if (
+            dm.hasAt &&
+            (dm.measuredBeforeAt ?? 999) <= measurer.singleLimit &&
+            (dm.measuredAfterAt ?? 999) <= measurer.singleLimit &&
+            Math.min(dm.measuredBeforeAt ?? 0, dm.measuredAfterAt ?? 0) >= 16
+          ) {
+            return {
+              accepted: false,
+              finalized: detFinal,
+              violationReason: `该句长 ${sc.measuredTotal} 字且不含难断专名，句中存在匀称的 ≤ ${measurer.singleLimit} 意群切点（如 ${dm.measuredBeforeAt}@${dm.measuredAfterAt}），请按规范补加 1 个 @！`,
+            };
+          }
+        }
+      }
     }
     if (sc.hasAt) {
       const b = sc.measuredBeforeAt ?? 0;
@@ -456,14 +530,21 @@ function validateAiPlanAgainstRedlines(
           violationReason: `该句总长 ${sc.measuredTotal} 已超同屏双行上限 ${measurer.doubleLimit}，且同屏切分 ${b}@${a} 存在超过 ${measurer.singleLimit} 的单行，必须按完整分句拆为 2 屏！`,
         };
       }
-      // In char mode, 47..50 (phraseCushionCap) on a <= doubleLimit screen with min(b,a) >= 16 is an intentional phrase-protecting cushion — NEVER force AI to rip phrases just to squeeze under 46!
-      // Only trigger repair when ruler mode exceeds singleLimit or when char mode has an unbalanced stub (<16) paired with >46.
-      const allowSemanticPhraseCushion =
+      // Allow Pass-1 acceptance of 47..48 comma/clause cushions (e.g. "Dok je bila na poternici,@tumor..." 25@48),
+      // while checking whether a clean balanced <= singleLimit (46) alternative exists for non-comma 47..50 over-limit splits (e.g. 50@23, 33@50, 47@26)!
+      const atIdxRaw = aiPlan.atSplits?.[sIdx];
+      const atIdxInt = typeof atIdxRaw === "number" && Number.isFinite(atIdxRaw) ? Math.trunc(atIdxRaw) : null;
+      const atLandsOnClausePunct =
+        atIdxInt !== null &&
+        atIdxInt > 0 &&
+        /[,;:\u2014\u2013]$/u.test(item.tokens[atIdxInt - 1].text.trim().replace(/["”»’')]+$/u, ""));
+      const allowCommaCushionPass1 =
         langSpec.mode === "char" &&
         sc.measuredTotal <= measurer.doubleLimit &&
-        Math.max(b, a) <= phraseCushionCap &&
+        atLandsOnClausePunct &&
+        Math.max(b, a) <= measurer.singleLimit + 2 &&
         Math.min(b, a) >= 16;
-      const effectiveCap = isRepairConfirmation || allowSemanticPhraseCushion ? phraseCushionCap : measurer.singleLimit;
+      const effectiveCap = isRepairConfirmation || allowCommaCushionPass1 ? phraseCushionCap : measurer.singleLimit;
       if (b > effectiveCap || a > effectiveCap) {
         let segStart = 0;
         for (let k = 0; k < sIdx; k += 1) segStart = normalizedEnds[k];
@@ -476,7 +557,7 @@ function validateAiPlanAgainstRedlines(
             cm.hasAt &&
             (cm.measuredBeforeAt ?? 999) <= measurer.singleLimit &&
             (cm.measuredAfterAt ?? 999) <= measurer.singleLimit &&
-            Math.min(cm.measuredBeforeAt ?? 0, cm.measuredAfterAt ?? 0) >= 16
+            Math.min(cm.measuredBeforeAt ?? 0, cm.measuredAfterAt ?? 0) >= 18
           ) {
             const testScreens = rawScreens.map((orig, idx) => (idx === sIdx ? candStr : orig));
             const testPlan = parseBrokenScreensToPlan(item.tokens, testScreens, langSpec);
