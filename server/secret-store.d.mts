@@ -1,3 +1,12 @@
+export interface NativeSafeStorageAdapter {
+  isEncryptionAvailable(): boolean;
+  encryptString(plainText: string): Buffer;
+  decryptString(encrypted: Buffer): string;
+}
+
+export function configureNativeSafeStorage(adapter: NativeSafeStorageAdapter | null): void;
+export function isNativeSafeStorageActive(): boolean;
+
 export function readVault(): Record<string, unknown> & {
   geminiKeys?: string[];
   customApiKeys?: string[];

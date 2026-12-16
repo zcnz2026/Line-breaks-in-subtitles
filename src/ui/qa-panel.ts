@@ -1,3 +1,4 @@
+import { sanitizeHttpUrl } from "../google/url-parser";
 import { getActiveLineBreakSpecs, resolveLineBreakSpec } from "../linebreak/presets";
 import { colIndexToLetters } from "../linebreak/xlsx-writer";
 import { QA_AI_SCREENS_PER_BATCH } from "../qa/ai-reviewer";
@@ -397,9 +398,12 @@ export function renderQaPanel(container: HTMLElement, actions: QaPanelActions): 
             </button>
           </div>
           ${
-            qa.lastWrittenUrl
-              ? `<a href="${esc(qa.lastWrittenUrl)}" target="_blank" rel="noopener" class="qa-written-link">打开已生成的 Google 副本子表 ↗</a>`
-              : ""
+            (() => {
+              const safeUrl = sanitizeHttpUrl(qa.lastWrittenUrl);
+              return safeUrl
+                ? `<a href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer" class="qa-written-link">打开已生成的 Google 副本子表 ↗</a>`
+                : "";
+            })()
           }
         </div>
       </aside>

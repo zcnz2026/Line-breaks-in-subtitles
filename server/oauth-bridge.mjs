@@ -1,6 +1,8 @@
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
+import fs from "node:fs";
 import http from "node:http";
+import path from "node:path";
 import { maskSecret, readVault, writeVault } from "./secret-store.mjs";
 
 const OAUTH_SCOPES = [
@@ -32,19 +34,51 @@ function assertSafeGoogleOAuthUri(rawUrl, fallback) {
   return parsed.toString();
 }
 
+const CALLBACK_SECURITY_HEADERS = {
+  "Cache-Control": "no-store",
+  "Referrer-Policy": "no-referrer",
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+};
+
+let activeOAuthServer = null;
+
+function isSafeStateEqual(a, b) {
+  const ba = Buffer.from(String(a || ""), "utf8");
+  const bb = Buffer.from(String(b || ""), "utf8");
+  return ba.length === bb.length && crypto.timingSafeEqual(ba, bb);
+}
+
+async function fetchWithTimeout(url, init = {}, timeoutMs = 20_000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export function openExternalUrl(url) {
-  const parsed = new URL(String(url || ""));
+  const raw = String(url || "").trim();
+  if (!raw || /[\r\n\0]/.test(raw)) {
+    throw new Error("拒绝打开包含控制字符的链接");
+  }
+  const parsed = new URL(raw);
   if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
     throw new Error(`拒绝打开非 HTTP(S) 协议链接: ${parsed.protocol}`);
   }
   const safeUrl = parsed.toString();
   if (process.platform === "win32") {
-    spawn("rundll32", ["url.dll,FileProtocolHandler", safeUrl], {
+    const sysRoot = process.env.SystemRoot || "C:\\Windows";
+    const rundllPath = path.join(sysRoot, "System32", "rundll32.exe");
+    const bin = fs.existsSync(rundllPath) ? rundllPath : "rundll32";
+    spawn(bin, ["url.dll,FileProtocolHandler", safeUrl], {
       detached: true,
       stdio: "ignore",
     }).unref();
   } else if (process.platform === "darwin") {
-    spawn("open", [safeUrl], { detached: true, stdio: "ignore" }).unref();
+    spawn("/usr/bin/open", [safeUrl], { detached: true, stdio: "ignore" }).unref();
   } else {
     spawn("xdg-open", [safeUrl], { detached: true, stdio: "ignore" }).unref();
   }
@@ -109,12 +143,21 @@ export async function runInteractiveOAuthLogin() {
   const challenge = crypto.createHash("sha256").update(verifier).digest("base64url");
   const expectedState = crypto.randomBytes(16).toString("hex");
 
+  if (activeOAuthServer) {
+    try {
+      activeOAuthServer.close();
+    } catch {
+      // ignore stale server cleanup
+    }
+    activeOAuthServer = null;
+  }
+
   return new Promise((resolve, reject) => {
     const server = http.createServer(async (req, res) => {
       try {
         const reqUrl = new URL(req.url || "/", "http://127.0.0.1");
         if (reqUrl.pathname !== "/oauth2callback") {
-          res.writeHead(404);
+          res.writeHead(404, CALLBACK_SECURITY_HEADERS);
           res.end();
           return;
         }
@@ -122,17 +165,18 @@ export async function runInteractiveOAuthLogin() {
         const code = reqUrl.searchParams.get("code");
         const state = reqUrl.searchParams.get("state");
 
-        if (errParam || !code || state !== expectedState) {
-          res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });
+        if (errParam || !code || !isSafeStateEqual(state, expectedState)) {
+          res.writeHead(400, { "Content-Type": "text/html; charset=utf-8", ...CALLBACK_SECURITY_HEADERS });
           res.end("<h3>Google 授权未完成，请返回字幕断行工作台重试。</h3>");
           server.close();
+          if (activeOAuthServer === server) activeOAuthServer = null;
           reject(new Error(errParam ? `Google 授权已取消 (${errParam})` : "授权状态校验未通过"));
           return;
         }
 
         const addr = server.address();
         const redirectUri = `http://127.0.0.1:${addr.port}/oauth2callback`;
-        const tokenResp = await fetch(client.tokenUri, {
+        const tokenResp = await fetchWithTimeout(client.tokenUri, {
           method: "POST",
           headers: { "Content-Type": "application/x-www-form-urlencoded" },
           body: new URLSearchParams({
@@ -152,7 +196,7 @@ export async function runInteractiveOAuthLogin() {
 
         let email = "";
         try {
-          const uResp = await fetch("https://www.googleapis.com/oauth2/v2/userinfo", {
+          const uResp = await fetchWithTimeout("https://www.googleapis.com/oauth2/v2/userinfo", {
             headers: { Authorization: `Bearer ${tokenData.access_token}` },
           });
           if (uResp.ok) {
@@ -172,20 +216,23 @@ export async function runInteractiveOAuthLogin() {
         };
         writeVault(latest);
 
-        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", ...CALLBACK_SECURITY_HEADERS });
         res.end(
           `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>授权成功</title><style>body{font-family:system-ui,sans-serif;display:grid;place-items:center;min-height:85vh;background:#f5f7f9;color:#111827}.box{background:#fff;padding:32px 40px;border-radius:14px;border:1px solid #d8e0e8;text-align:center}h2{margin:0 0 8px;color:#0e5a6d}p{margin:0;color:#4b5563}</style></head><body><div class="box"><h2>Google 账号授权成功</h2><p>${email ? `已连接邮箱：${escHtml(email)}，` : ""}现在可以关闭此标签页返回字幕断行工作台。</p></div></body></html>`,
         );
         server.close();
+        if (activeOAuthServer === server) activeOAuthServer = null;
         resolve(buildAuthStatus(latest));
       } catch (e) {
-        res.writeHead(500, { "Content-Type": "text/plain; charset=utf-8" });
+        res.writeHead(500, { "Content-Type": "text/plain; charset=utf-8", ...CALLBACK_SECURITY_HEADERS });
         res.end("OAuth Error");
         server.close();
+        if (activeOAuthServer === server) activeOAuthServer = null;
         reject(e);
       }
     });
 
+    activeOAuthServer = server;
     server.listen(0, "127.0.0.1", () => {
       const addr = server.address();
       const redirectUri = `http://127.0.0.1:${addr.port}/oauth2callback`;
@@ -205,6 +252,7 @@ export async function runInteractiveOAuthLogin() {
     setTimeout(() => {
       if (server.listening) {
         server.close();
+        if (activeOAuthServer === server) activeOAuthServer = null;
         reject(new Error("等待浏览器确认授权超时（3 分钟），请重新点击登录"));
       }
     }, 180_000).unref();
@@ -227,7 +275,7 @@ export async function ensureValidAccessToken() {
     throw new Error("Google 登录会话已过期，请重新点击登录授权");
   }
 
-  const resp = await fetch(client.tokenUri, {
+  const resp = await fetchWithTimeout(client.tokenUri, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({

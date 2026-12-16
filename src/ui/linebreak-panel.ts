@@ -1,3 +1,4 @@
+import { sanitizeHttpUrl } from "../google/url-parser";
 import { saveBatchQueueCheckpoint } from "../linebreak/checkpoint-store";
 import {
   getActiveLineBreakSpecs,
@@ -464,8 +465,8 @@ export function renderLineBreakPanel(
   });
 
   container.querySelector("#btn-open-lb-master")?.addEventListener("click", () => {
-    const u = store.lineBreak.masterSheetUrl.trim();
-    if (u.startsWith("http")) window.open(u, "_blank", "noopener,noreferrer");
+    const safeUrl = sanitizeHttpUrl(store.lineBreak.masterSheetUrl);
+    if (safeUrl) window.open(safeUrl, "_blank", "noopener,noreferrer");
   });
 
   container
@@ -529,13 +530,13 @@ export function renderLineBreakPanel(
   });
 
   container.querySelector("#btn-open-lb-source")?.addEventListener("click", () => {
-    const u = store.lineBreak.sourceSheetUrl.trim();
-    if (u.startsWith("http")) window.open(u, "_blank", "noopener,noreferrer");
+    const safeUrl = sanitizeHttpUrl(store.lineBreak.sourceSheetUrl);
+    if (safeUrl) window.open(safeUrl, "_blank", "noopener,noreferrer");
   });
 
   container.querySelector("#btn-open-lb-output")?.addEventListener("click", () => {
-    const u = store.lineBreak.outputSheetUrl.trim();
-    if (u.startsWith("http")) window.open(u, "_blank", "noopener,noreferrer");
+    const safeUrl = sanitizeHttpUrl(store.lineBreak.outputSheetUrl);
+    if (safeUrl) window.open(safeUrl, "_blank", "noopener,noreferrer");
   });
 
   container

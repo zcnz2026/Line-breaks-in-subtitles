@@ -10,14 +10,27 @@ import type {
 } from "./types";
 
 const MAX_XLSX_XML_BYTES = 48 * 1024 * 1024;
+const MAX_XLSX_TOTAL_BYTES = 64 * 1024 * 1024;
+const MAX_XLSX_COLS = 512;
+const MAX_XLSX_ROWS = 200_000;
+const FORBIDDEN_SHEET_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function safeFromCodePoint(cp: number): string {
+  if (!Number.isInteger(cp) || cp < 0 || cp > 0x10ffff) return "";
+  try {
+    return String.fromCodePoint(cp);
+  } catch {
+    return "";
+  }
+}
 
 function decodeXmlEntities(s: string): string {
   return s
-    .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex: string) =>
-      String.fromCodePoint(parseInt(hex, 16)),
+    .replace(/&#x([0-9a-fA-F]{1,8});/g, (_m, hex: string) =>
+      safeFromCodePoint(parseInt(hex, 16)),
     )
-    .replace(/&#(\d+);/g, (_m, dec: string) =>
-      String.fromCodePoint(parseInt(dec, 10)),
+    .replace(/&#(\d{1,8});/g, (_m, dec: string) =>
+      safeFromCodePoint(parseInt(dec, 10)),
     )
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
@@ -26,7 +39,10 @@ function decodeXmlEntities(s: string): string {
     .replace(/&amp;/g, "&");
 }
 
-async function inflateRawBytes(compressed: Uint8Array): Promise<Uint8Array> {
+async function inflateRawBytes(
+  compressed: Uint8Array,
+  maxAllowedBytes = MAX_XLSX_XML_BYTES,
+): Promise<Uint8Array> {
   const ds = new DecompressionStream("deflate-raw");
   const writer = ds.writable.getWriter();
   const copy = new Uint8Array(compressed.byteLength);
@@ -41,9 +57,9 @@ async function inflateRawBytes(compressed: Uint8Array): Promise<Uint8Array> {
     const { done, value } = await reader.read();
     if (done) break;
     total += value.byteLength;
-    if (total > MAX_XLSX_XML_BYTES) {
+    if (total > maxAllowedBytes) {
       await reader.cancel();
-      throw new Error(".xlsx 解压体积超过安全上限 (48MB)");
+      throw new Error(".xlsx 解压体积超过安全上限");
     }
     chunks.push(value);
   }
@@ -59,6 +75,9 @@ async function inflateRawBytes(compressed: Uint8Array): Promise<Uint8Array> {
 export async function unzipXlsxXmlEntries(
   zipBytes: Uint8Array,
 ): Promise<Map<string, string>> {
+  if (zipBytes.byteLength < 22) {
+    throw new Error("无效的 .xlsx 文件（体积过小）");
+  }
   const view = new DataView(
     zipBytes.buffer,
     zipBytes.byteOffset,
@@ -84,6 +103,7 @@ export async function unzipXlsxXmlEntries(
   const entryCount = view.getUint16(eocdPos + 10, true);
   let cdOffset = view.getUint32(eocdPos + 16, true);
   const entries = new Map<string, string>();
+  let cumulativeBytes = 0;
 
   for (let idx = 0; idx < entryCount; idx += 1) {
     if (cdOffset + 46 > zipBytes.byteLength || view.getUint32(cdOffset, true) !== 0x02014b50) {
@@ -96,6 +116,7 @@ export async function unzipXlsxXmlEntries(
     const commentLen = view.getUint16(cdOffset + 32, true);
     const localHeaderOffset = view.getUint32(cdOffset + 42, true);
 
+    if (cdOffset + 46 + nameLen > zipBytes.byteLength) break;
     const fileName = dec.decode(
       zipBytes.subarray(cdOffset + 46, cdOffset + 46 + nameLen),
     );
@@ -103,15 +124,33 @@ export async function unzipXlsxXmlEntries(
 
     if (!/\.(?:xml|rels)$/i.test(fileName)) continue;
 
+    if (
+      localHeaderOffset + 30 > zipBytes.byteLength ||
+      view.getUint32(localHeaderOffset, true) !== 0x04034b50
+    ) {
+      throw new Error("无效的 .xlsx 文件（ZIP 本地文件头损坏或越界）");
+    }
     const localNameLen = view.getUint16(localHeaderOffset + 26, true);
     const localExtraLen = view.getUint16(localHeaderOffset + 28, true);
     const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
+    if (dataStart > zipBytes.byteLength || dataStart + compSize > zipBytes.byteLength) {
+      throw new Error("无效的 .xlsx 文件（ZIP 数据段越界）");
+    }
     const rawSlice = zipBytes.subarray(dataStart, dataStart + compSize);
+    const remainingBudget = Math.min(MAX_XLSX_XML_BYTES, MAX_XLSX_TOTAL_BYTES - cumulativeBytes);
+    if (remainingBudget <= 0) {
+      throw new Error(".xlsx 累计解压体积超过安全上限 (64MB)");
+    }
 
     if (method === 0) {
+      if (rawSlice.byteLength > remainingBudget) {
+        throw new Error(".xlsx 解压体积超过安全上限");
+      }
+      cumulativeBytes += rawSlice.byteLength;
       entries.set(fileName, dec.decode(rawSlice));
     } else if (method === 8) {
-      const inflated = await inflateRawBytes(rawSlice);
+      const inflated = await inflateRawBytes(rawSlice, remainingBudget);
+      cumulativeBytes += inflated.byteLength;
       entries.set(fileName, dec.decode(inflated));
     }
   }
@@ -361,6 +400,7 @@ function parseWorksheet(
       const cXml = cTags[cPos];
       const refAttr = /\br="([A-Z]+)\d+"/.exec(cXml)?.[1];
       const colIdx = refAttr ? colLetterToIndex(refAttr, cPos) : cPos;
+      if (colIdx < 0 || colIdx >= MAX_XLSX_COLS) continue;
       const sAttr = /\bs="(\d+)"/.exec(cXml)?.[1];
       const tAttr = /\bt="([^"]+)"/.exec(cXml)?.[1] ?? "";
       const xf = sAttr ? stylesMeta[parseInt(sAttr, 10)] : undefined;
@@ -671,13 +711,14 @@ export async function parseXlsxToSubtitleWorkbook(
   }
 
   const sheetNames: string[] = [];
-  const sheets: Record<string, ImportedSubtitleSheet> = {};
+  const sheets: Record<string, ImportedSubtitleSheet> = Object.create(null);
 
   for (const t of targets) {
     const wsXml = entries.get(t.xmlPath);
     if (!wsXml) continue;
-    sheetNames.push(t.name);
-    sheets[t.name] = parseWorksheet(t.name, wsXml, sharedStrings, stylesMeta, parsedSs.richRuns);
+    const safeName = FORBIDDEN_SHEET_KEYS.has(t.name) ? `_${t.name}` : t.name;
+    sheetNames.push(safeName);
+    sheets[safeName] = parseWorksheet(safeName, wsXml, sharedStrings, stylesMeta, parsedSs.richRuns);
   }
 
   const preferred =
@@ -752,6 +793,7 @@ export async function parseXlsxFirstSheetRawRows(bytes: Uint8Array): Promise<str
   while ((rMatch = rowRe.exec(wsXml)) !== null) {
     const rNumStr = /\br="(\d+)"/.exec(rMatch[1])?.[1];
     const rIdx = rNumStr ? Math.max(0, parseInt(rNumStr, 10) - 1) : out.length;
+    if (rIdx >= MAX_XLSX_ROWS) continue;
     while (out.length <= rIdx) out.push([]);
 
     const cells = out[rIdx];
@@ -763,6 +805,7 @@ export async function parseXlsxFirstSheetRawRows(bytes: Uint8Array): Promise<str
       const refFull = /\br="([A-Z]+\d+)"/i.exec(attrs)?.[1]?.toUpperCase() ?? "";
       const colLet = /^([A-Z]+)/.exec(refFull)?.[1] ?? "";
       const colIdx = colLet ? colLetterToIndex(colLet) : cells.length;
+      if (colIdx < 0 || colIdx >= MAX_XLSX_COLS) continue;
       const tAttr = /\bt="([^"]+)"/.exec(attrs)?.[1] ?? "";
 
       let val = "";

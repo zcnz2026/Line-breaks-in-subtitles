@@ -30,9 +30,25 @@ function readFallbackCustomKeys(): string[] {
   }
 }
 
+function clearFallbackCustomKeys(): void {
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.removeItem(FALLBACK_CUSTOM_KEYS_STORAGE);
+    }
+  } catch {
+    // ignore
+  }
+}
+
 function writeFallbackCustomKeys(keys: string[]): { count: number; maskedKeys: string[] } {
   try {
-    localStorage.setItem(FALLBACK_CUSTOM_KEYS_STORAGE, JSON.stringify(keys));
+    if (typeof localStorage !== "undefined") {
+      if (keys.length === 0) {
+        localStorage.removeItem(FALLBACK_CUSTOM_KEYS_STORAGE);
+      } else {
+        localStorage.setItem(FALLBACK_CUSTOM_KEYS_STORAGE, JSON.stringify(keys));
+      }
+    }
   } catch {
     // ignore
   }
@@ -114,7 +130,10 @@ export const hostBridge = {
 
   async getCustomApiKeySummary(): Promise<{ count: number; maskedKeys: string[] }> {
     try {
-      return await callHost<{ count: number; maskedKeys: string[] }>("get_custom_api_key_summary");
+      const res = await callHost<{ count: number; maskedKeys: string[] }>("get_custom_api_key_summary");
+      // Host encrypted vault is reachable: purge any legacy plaintext localStorage fallback
+      if (res.count > 0) clearFallbackCustomKeys();
+      return res;
     } catch {
       const fb = readFallbackCustomKeys();
       return { count: fb.length, maskedKeys: fb.map(maskFallbackKey) };
@@ -127,7 +146,8 @@ export const hostBridge = {
       const res = await callHost<{ count: number; maskedKeys: string[] }>("save_custom_api_keys", {
         rawKeysText,
       });
-      writeFallbackCustomKeys(parsed);
+      // Never mirror plaintext custom API keys in localStorage once encrypted host vault succeeded
+      clearFallbackCustomKeys();
       return res;
     } catch {
       return writeFallbackCustomKeys(parsed);
@@ -137,7 +157,18 @@ export const hostBridge = {
   async getPlainCustomApiKeys(): Promise<string[]> {
     try {
       const keys = await callHost<string[]>("get_plain_custom_api_keys");
-      return keys.length > 0 ? keys : readFallbackCustomKeys();
+      if (keys.length > 0) {
+        clearFallbackCustomKeys();
+        return keys;
+      }
+      // One-time migration if user previously had keys only in legacy localStorage fallback
+      const legacy = readFallbackCustomKeys();
+      if (legacy.length > 0) {
+        await callHost("save_custom_api_keys", { rawKeysText: legacy.join("\n") }).catch(() => {});
+        clearFallbackCustomKeys();
+        return legacy;
+      }
+      return [];
     } catch {
       return readFallbackCustomKeys();
     }

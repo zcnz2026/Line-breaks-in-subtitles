@@ -1,5 +1,5 @@
 import type { TokenProvider } from "../google/sheets-client";
-import { parseGoogleResourceUrl } from "../google/url-parser";
+import { buildCanonicalGoogleSheetUrl, parseGoogleResourceUrl } from "../google/url-parser";
 import { inspectGoogleSpreadsheetTabs } from "./google-sheet-io";
 import { detectLanguageSpecFromText, getActiveLineBreakSpecs } from "./presets";
 import type { BatchLineBreakItem, BatchMasterQueue } from "./types";
@@ -40,7 +40,7 @@ function extractCellUrl(cell?: GridCellValue): string {
     if (!trimmed) continue;
     const parsed = parseGoogleResourceUrl(trimmed, "sheet");
     if (parsed && parsed.kind === "sheet") {
-      return trimmed;
+      return buildCanonicalGoogleSheetUrl(parsed.id, parsed.gid);
     }
   }
   return "";
@@ -276,7 +276,12 @@ export async function loadBatchMasterQueueFromXlsxBytes(
     const b = (r[1] ?? "").trim();
     const parsedB = parseGoogleResourceUrl(b, "sheet");
     const parsedA = parseGoogleResourceUrl(a, "sheet");
-    const url = parsedB?.kind === "sheet" ? b : parsedA?.kind === "sheet" ? a : "";
+    const url =
+      parsedB?.kind === "sheet"
+        ? buildCanonicalGoogleSheetUrl(parsedB.id, parsedB.gid)
+        : parsedA?.kind === "sheet"
+          ? buildCanonicalGoogleSheetUrl(parsedA.id, parsedA.gid)
+          : "";
     if (!url) return;
     rawRows.push({
       excelRow: idx + 1,

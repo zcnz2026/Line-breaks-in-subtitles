@@ -32,12 +32,12 @@
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
-    "electron": "^35.2.1",
-    "electron-builder": "^26.0.12",
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.1",
     "tsx": "^4.19.3",
     "typescript": "^5.8.3",
     "vite": "^6.4.6",
-    "vitest": "^3.1.4"
+    "vitest": "^5.1.2"
   },
   "build": {
     "appId": "com.zcnz2026.subtitle-linebreak",

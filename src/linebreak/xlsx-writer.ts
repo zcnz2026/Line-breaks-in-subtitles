@@ -124,11 +124,15 @@ class StyleRegistry {
     });
   }
 
+  private sanitizeHex6(raw: string | null): string | null {
+    if (!raw || raw.length < 6) return null;
+    const h = raw.slice(-6).toUpperCase();
+    return /^[0-9A-F]{6}$/.test(h) ? h : null;
+  }
+
   private getFontId(bold: boolean, fontRgb: string | null): number {
-    const cleanRgb =
-      fontRgb && fontRgb.length >= 6 && fontRgb.slice(-6).toUpperCase() !== "000000"
-        ? fontRgb.slice(-6).toUpperCase()
-        : null;
+    const hex = this.sanitizeHex6(fontRgb);
+    const cleanRgb = hex && hex !== "000000" ? hex : null;
     const fKey = `${bold ? 1 : 0}|${cleanRgb ?? ""}`;
     const existing = this.fontMap.get(fKey);
     if (existing !== undefined) return existing;
@@ -139,7 +143,7 @@ class StyleRegistry {
   }
 
   getStyleIndex(key: StyleKey): number {
-    const normFill = key.fillRgb ? key.fillRgb.slice(-6).toUpperCase() : null;
+    const normFill = this.sanitizeHex6(key.fillRgb);
     const fontId = this.getFontId(key.bold, key.fontRgb);
     const borderId = key.bordered ? 1 : 0;
     const idKey = `${fontId}|${normFill ?? ""}|${borderId}|${key.align}`;

@@ -28,6 +28,18 @@ function esc(s: string): string {
     .replace(/"/g, "&quot;");
 }
 
+function safeHex6(hex: string | null | undefined): string | null {
+  const s = String(hex || "").trim().toUpperCase();
+  return /^[0-9A-F]{6}$/.test(s) ? s : null;
+}
+
+function safeCssFontName(fontFamily: string | undefined): string {
+  return String(fontFamily || "")
+    .replace(/[^a-zA-Z0-9\s\-_.,\u4e00-\u9fff]/g, "")
+    .trim()
+    .slice(0, 64);
+}
+
 function renderSubtitleWithHighlightedAt(text: string): string {
   return esc(text).replace(/@/g, '<span class="lb-at-mark">@</span>');
 }
@@ -300,8 +312,8 @@ export function renderLineBreakStage(
         : srcCol >= 0
           ? (hRow[srcCol] ?? "")
           : "";
-      const fillHex = srcCol >= 0 ? hFills[srcCol] : null;
-      const fontHex = srcCol >= 0 ? hFonts[srcCol] : null;
+      const fillHex = safeHex6(srcCol >= 0 ? hFills[srcCol] : null);
+      const fontHex = safeHex6(srcCol >= 0 ? hFonts[srcCol] : null);
       const bold = srcCol >= 0 ? (hBolds[srcCol] ?? isLastFrozen) : isLastFrozen;
       const styles: string[] = [];
       if (fillHex) {
@@ -312,7 +324,7 @@ export function renderLineBreakStage(
       }
       styles.push(`font-weight:${bold ? "700" : "400"}`);
       const fillCls = fillHex ? "gs-has-fill" : "";
-      return `<th scope="col" class="gs-frozen-cell gs-cell-center ${stickyFirstCls} ${fillCls} ${isLastFrozen ? "gs-freeze-bottom" : ""}" style="${styles.join(";")}">${esc(val)}${resizerHtml}</th>`;
+      return `<th scope="col" class="gs-frozen-cell gs-cell-center ${stickyFirstCls} ${fillCls} ${isLastFrozen ? "gs-freeze-bottom" : ""}" style="${esc(styles.join(";"))}">${esc(val)}${resizerHtml}</th>`;
     });
 
     frozenHeaderTrs.push(`
@@ -382,18 +394,21 @@ export function renderLineBreakStage(
           const isTarget = outCol === plan.outTargetCol;
 
           if (isTarget) {
-            const fillHex =
+            const fillHex = safeHex6(
               srcCol >= 0
                 ? (srcRow.cellFillRgb[srcCol] ?? (srcRow.isGreenHighlight ? "00FF00" : null))
-                : null;
+                : null,
+            );
+            const safeTargetFontHex = safeHex6(targetFontHex);
+            const safeFont = safeCssFontName(spec.fontFamily);
             const styles: string[] = [];
-            if (spec.fontFamily) {
-              styles.push(`font-family:'${spec.fontFamily.replace(/'/g, "")}',var(--font-sans)`);
+            if (safeFont) {
+              styles.push(`font-family:'${safeFont}',var(--font-sans)`);
             }
             if (fillHex) {
               styles.push(`background-color:#${fillHex}`, `color:#101822`);
-            } else if (targetFontHex) {
-              styles.push(`color:#${targetFontHex}`);
+            } else if (safeTargetFontHex) {
+              styles.push(`color:#${safeTargetFontHex}`);
             }
             if (targetBold) styles.push("font-weight:700");
 
@@ -412,7 +427,7 @@ export function renderLineBreakStage(
             const fillCls = fillHex ? "gs-has-fill" : "";
             const manualCellCls = isManualRow ? "gs-cell-manual-edited" : "";
             return `
-              <td data-col="${colLet}" class="gs-cell gs-target-td ${stickyFirstCls} ${fillCls} ${manualCellCls}" style="${styles.join(";")}" ${isRtl ? 'dir="rtl"' : ""}>
+              <td data-col="${colLet}" class="gs-cell gs-target-td ${stickyFirstCls} ${fillCls} ${manualCellCls}" style="${esc(styles.join(";"))}" ${isRtl ? 'dir="rtl"' : ""}>
                 <div
                   class="editable-cell cell-pre lb-subtitle-edit"
                   contenteditable="${activeRun ? "true" : "false"}"
@@ -440,8 +455,8 @@ export function renderLineBreakStage(
           const rawVal = !isSplitInserted && srcCol >= 0 ? (srcRow.rawCells[srcCol] ?? "") : "";
           const displayVal =
             srcCol === colMap.lineCol ? rawVal.replace(/\.0$/, "") : rawVal;
-          const fillHex = !isSplitInserted && srcCol >= 0 ? srcRow.cellFillRgb[srcCol] : null;
-          const fontHex = !isSplitInserted && srcCol >= 0 ? (srcRow.cellFontRgb?.[srcCol] ?? null) : null;
+          const fillHex = safeHex6(!isSplitInserted && srcCol >= 0 ? srcRow.cellFillRgb[srcCol] : null);
+          const fontHex = safeHex6(!isSplitInserted && srcCol >= 0 ? (srcRow.cellFontRgb?.[srcCol] ?? null) : null);
           const bold = !isSplitInserted && srcCol >= 0 ? Boolean(srcRow.cellBold[srcCol]) : false;
 
           const styles: string[] = [];

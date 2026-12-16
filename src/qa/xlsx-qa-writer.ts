@@ -102,11 +102,15 @@ class QaStyleRegistry {
     this.getIndex({ bold: false, fontRgb: null, fillRgb: null, bordered: false, center: false });
   }
 
+  private sanitizeHex6(raw: string | null): string | null {
+    if (!raw || raw.length < 6) return null;
+    const h = raw.slice(-6).toUpperCase();
+    return /^[0-9A-F]{6}$/.test(h) ? h : null;
+  }
+
   getIndex(key: QaStyleKey): number {
-    const cleanFont =
-      key.fontRgb && key.fontRgb.length >= 6 && key.fontRgb.slice(-6).toUpperCase() !== "000000"
-        ? key.fontRgb.slice(-6).toUpperCase()
-        : null;
+    const fontHex = this.sanitizeHex6(key.fontRgb);
+    const cleanFont = fontHex && fontHex !== "000000" ? fontHex : null;
     const fKey = `${key.bold ? 1 : 0}|${cleanFont ?? ""}`;
     let fontId = this.fontMap.get(fKey);
     if (fontId === undefined) {
@@ -115,7 +119,7 @@ class QaStyleRegistry {
       this.fontMap.set(fKey, fontId);
     }
 
-    const cleanFill = key.fillRgb ? key.fillRgb.slice(-6).toUpperCase() : null;
+    const cleanFill = this.sanitizeHex6(key.fillRgb);
     let fillId = 0;
     if (cleanFill && cleanFill !== "FFFFFF" && cleanFill !== "000000") {
       const existing = this.fillMap.get(cleanFill);
@@ -327,8 +331,11 @@ export function buildQaReportXlsxBytes(
         });
         cellsXml.push(renderTextCell(outC, outRowNum, val, st));
       } else if (colSpec.kind === "back_trans") {
+        const safeLangTarget = /^[a-zA-Z0-9-]{2,10}$/.test(report.assist.backTranslateTarget)
+          ? report.assist.backTranslateTarget
+          : "ZH";
         const formula = patch.finalTargetText.trim()
-          ? `=IFERROR(GoogleTranslate(${targetColLet}${outRowNum},"auto","${report.assist.backTranslateTarget}"),"")`
+          ? `=IFERROR(GoogleTranslate(${targetColLet}${outRowNum},"auto","${safeLangTarget}"),"")`
           : "";
         const st = styles.getIndex({ bold: false, fontRgb: null, fillRgb: null, bordered: true, center: false });
         cellsXml.push(renderTextCell(outC, outRowNum, formula, st, Boolean(formula)));

@@ -1,3 +1,4 @@
+import { sanitizeHttpUrl } from "../google/url-parser";
 import { resolveLineBreakSpec } from "../linebreak/presets";
 import { isGreenFillRgb } from "../linebreak/tokenizer";
 import type { ImportedSubtitleSheet } from "../linebreak/types";
@@ -27,6 +28,11 @@ function esc(s: string): string {
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
+}
+
+function safeHex6(hex: string | null | undefined): string | null {
+  const s = String(hex || "").trim().toUpperCase();
+  return /^[0-9A-F]{6}$/.test(s) ? s : null;
 }
 
 function renderTextWithHighlightedAt(text: string): string {
@@ -193,7 +199,12 @@ function renderBatchQueueStage(container: HTMLElement, actions: QaStageActions):
                         <button type="button" class="btn btn-compact" data-qa-batch-run="${esc(item.id)}" ${store.busy ? "disabled" : ""}>检查</button>
                         <button type="button" class="btn btn-compact" data-qa-batch-inspect="${esc(item.id)}" ${!item.report ? "disabled" : ""}>预览结果</button>
                         <button type="button" class="btn btn-compact" data-qa-batch-write="${esc(item.id)}" ${store.busy || !item.report ? "disabled" : ""}>写回副本</button>
-                        ${item.outputSheetUrl ? `<a href="${esc(item.outputSheetUrl)}" target="_blank" rel="noopener" class="batch-ext-link">打开 ↗</a>` : ""}
+                        ${(() => {
+                          const safeOut = sanitizeHttpUrl(item.outputSheetUrl);
+                          return safeOut
+                            ? `<a href="${esc(safeOut)}" target="_blank" rel="noopener noreferrer" class="batch-ext-link">打开 ↗</a>`
+                            : "";
+                        })()}
                       </div>
                     </td>
                   </tr>
@@ -352,13 +363,15 @@ function renderSpreadsheetPreviewHtml(
           bold = false;
         }
 
+        const safeFill = safeHex6(fillRgb);
+        const safeFont = safeHex6(fontRgb);
         const styles: string[] = [];
-        if (fillRgb && fillRgb !== "FFFFFF" && fillRgb !== "000000") {
-          styles.push(`background-color:#${fillRgb}`);
-          if (isGreenFillRgb(fillRgb)) styles.push("color:#000000");
+        if (safeFill && safeFill !== "FFFFFF" && safeFill !== "000000") {
+          styles.push(`background-color:#${safeFill}`);
+          if (isGreenFillRgb(safeFill)) styles.push("color:#000000");
         }
-        if (fontRgb && fontRgb !== "000000") {
-          styles.push(`color:#${fontRgb}`);
+        if (safeFont && safeFont !== "000000") {
+          styles.push(`color:#${safeFont}`);
         }
         if (bold) styles.push("font-weight:700");
 

@@ -45,12 +45,35 @@ function getUsageStatsFilePath() {
   return path.join(getPersistentAppDataDir(), "usage-stats.json");
 }
 
+const FORBIDDEN_OBJ_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const MAX_PROXY_RESPONSE_BYTES = 16 * 1024 * 1024;
+const MAX_PUBLIC_XLSX_BYTES = 24 * 1024 * 1024;
+const ALLOWED_PROXY_METHODS = new Set(["GET", "POST"]);
+const BLOCKED_PROXY_HOSTS = new Set([
+  "169.254.169.254",
+  "169.254.170.2",
+  "100.100.100.200",
+  "metadata.google.internal",
+  "metadata.goog",
+  "metadata",
+  "fd00:ec2::254",
+]);
+const BLOCKED_PROXY_REQ_HEADERS = new Set([
+  "host",
+  "cookie",
+  "x-workbench-token",
+  "connection",
+  "content-length",
+  "transfer-encoding",
+  "proxy-authorization",
+]);
+
 function createEmptyUsageLedger() {
   return {
     version: 1,
     currency: "$",
-    pricingByModel: {},
-    buckets: {},
+    pricingByModel: Object.create(null),
+    buckets: Object.create(null),
   };
 }
 
@@ -59,17 +82,28 @@ let cachedUsageLedger = null;
 let usageLedgerWriteChain = Promise.resolve();
 let diagLogWriteChain = Promise.resolve();
 let ensuredLogDirPath = "";
+let activeBoundPort = 0;
+
+function copySafePlainMap(obj, maxEntries = 2000) {
+  const out = Object.create(null);
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return out;
+  let count = 0;
+  for (const [k, v] of Object.entries(obj)) {
+    if (!k || k.length > 220 || FORBIDDEN_OBJ_KEYS.has(k)) continue;
+    out[k] = v;
+    count += 1;
+    if (count >= maxEntries) break;
+  }
+  return out;
+}
 
 function sanitizeUsageLedger(parsed) {
-  if (!parsed || typeof parsed !== "object") return createEmptyUsageLedger();
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return createEmptyUsageLedger();
   return {
     version: 1,
     currency: parsed.currency === "¥" ? "¥" : "$",
-    pricingByModel:
-      parsed.pricingByModel && typeof parsed.pricingByModel === "object"
-        ? parsed.pricingByModel
-        : {},
-    buckets: parsed.buckets && typeof parsed.buckets === "object" ? parsed.buckets : {},
+    pricingByModel: copySafePlainMap(parsed.pricingByModel, 500),
+    buckets: copySafePlainMap(parsed.buckets, 5000),
   };
 }
 
@@ -111,12 +145,102 @@ function persistUsageLedgerAsync(ledger) {
 
 function redactDiagLogLine(rawLine) {
   return String(rawLine || "")
-    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, "Bearer [REDACTED]")
+    .replace(/Bearer\s+[A-Za-z0-9._~+/-]+=*/gi, "Bearer [REDACTED]")
     .replace(/\bya29\.[A-Za-z0-9._-]+/g, "[REDACTED_TOKEN]")
+    .replace(/\b1\/\/[0-9A-Za-z_-]{20,}/g, "[REDACTED_REFRESH_TOKEN]")
+    .replace(/\bGOCSPX-[0-9A-Za-z_-]{15,}/g, "[REDACTED_CLIENT_SECRET]")
     .replace(/\bAIza[0-9A-Za-z_-]{20,}/g, "[REDACTED_API_KEY]")
     .replace(/\bAQ\.[0-9A-Za-z._-]{20,}/g, "[REDACTED_VERTEX_KEY]")
     .replace(/\bsk-[0-9A-Za-z_-]{16,}/g, "[REDACTED_CUSTOM_KEY]")
+    .replace(/([?&](?:key|api_key|access_token|refresh_token|wb_token)=)[^&\s"'<>]+/gi, "$1[REDACTED]")
+    .replace(/("(?:client_secret|refresh_token|access_token|api_key)"\s*:\s*")[^"]+(")/gi, "$1[REDACTED]$2")
     .slice(0, 2000);
+}
+
+function assertSafeProxyTarget(rawUrl, boundPort) {
+  const s = String(rawUrl || "").trim();
+  if (!s || /[\r\n\0]/.test(s)) {
+    throw new Error("自定义 API 地址包含非法字符");
+  }
+  let parsed;
+  try {
+    parsed = new URL(s);
+  } catch {
+    throw new Error("自定义 API 地址不是合法的 URL");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("自定义 API 地址必须以 http:// 或 https:// 开头");
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error("自定义 API 地址不允许内嵌用户名或密码，请使用请求头鉴权");
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (
+    BLOCKED_PROXY_HOSTS.has(host) ||
+    host.startsWith("169.254.") ||
+    host.startsWith("fe80:") ||
+    host === "metadata.google.internal."
+  ) {
+    throw new Error(`安全策略拦截：禁止代理访问云元数据或链路本地地址 (${host})`);
+  }
+  const effectivePort = Number(parsed.port || (parsed.protocol === "https:" ? 443 : 80));
+  const isLoopback = host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "0.0.0.0";
+  if (isLoopback && boundPort > 0 && effectivePort === boundPort) {
+    throw new Error("安全策略拦截：禁止自定义代理回环请求工作台自身端口");
+  }
+  return parsed;
+}
+
+function sanitizeProxyHeaders(rawHeaders) {
+  const clean = {};
+  if (!rawHeaders || typeof rawHeaders !== "object" || Array.isArray(rawHeaders)) return clean;
+  for (const [k, v] of Object.entries(rawHeaders)) {
+    const key = String(k || "").trim();
+    const val = String(v ?? "");
+    if (!key || /[\r\n\0]/.test(key) || /[\r\n\0]/.test(val)) continue;
+    if (BLOCKED_PROXY_REQ_HEADERS.has(key.toLowerCase())) continue;
+    clean[key] = val;
+  }
+  return clean;
+}
+
+async function readResponseBytesWithLimit(resp, maxBytes, limitLabel) {
+  if (!resp.body || typeof resp.body.getReader !== "function") {
+    const ab = await resp.arrayBuffer();
+    if (ab.byteLength > maxBytes) {
+      throw new Error(limitLabel);
+    }
+    return Buffer.from(ab);
+  }
+  const reader = resp.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error(limitLabel);
+      }
+      chunks.push(Buffer.from(value));
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, total);
+}
+
+function isTrustedGoogleExportHost(hostname) {
+  const h = String(hostname || "").toLowerCase();
+  return (
+    h === "docs.google.com" ||
+    h === "drive.google.com" ||
+    h.endsWith(".googleusercontent.com") ||
+    h.endsWith(".googleapis.com") ||
+    h.endsWith(".google.com")
+  );
 }
 
 const MIME_MAP = {
@@ -360,31 +484,54 @@ async function dispatchApi(cmd, body) {
     return readVault().customApiKeys || [];
   }
   if (cmd === "proxy_custom_http") {
-    const rawUrl = String(body.url || "").trim();
-    if (!/^https?:\/\//i.test(rawUrl)) {
-      throw new Error("自定义 API 地址必须以 http:// 或 https:// 开头");
-    }
+    let currentParsed = assertSafeProxyTarget(body.url, activeBoundPort);
     const method = String(body.method || "POST").toUpperCase();
-    const reqHeaders =
-      body.headers && typeof body.headers === "object"
-        ? { ...body.headers }
-        : {};
+    if (!ALLOWED_PROXY_METHODS.has(method)) {
+      throw new Error(`自定义 API 代理仅允许 GET / POST 方法，已拒绝 ${method}`);
+    }
+    let reqHeaders = sanitizeProxyHeaders(body.headers);
     const reqBody = typeof body.body === "string" ? body.body : undefined;
     const timeoutMs = Math.max(5000, Math.min(300000, Number(body.timeoutMs) || 180000));
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const resp = await fetch(rawUrl, {
-        method,
-        headers: reqHeaders,
-        ...(reqBody !== undefined && method !== "GET" ? { body: reqBody } : {}),
-        signal: controller.signal,
-      });
-      const bodyText = await resp.text();
+      let resp;
+      for (let hop = 0; hop <= 3; hop += 1) {
+        resp = await fetch(currentParsed.toString(), {
+          method,
+          headers: reqHeaders,
+          ...(reqBody !== undefined && method !== "GET" ? { body: reqBody } : {}),
+          redirect: "manual",
+          signal: controller.signal,
+        });
+        const isRedirect = resp.status >= 300 && resp.status < 400 && resp.headers.get("location");
+        if (!isRedirect) break;
+        if (hop === 3) {
+          throw new Error("自定义 API 重定向次数过多（最多允许 3 次）");
+        }
+        const nextUrl = new URL(resp.headers.get("location"), currentParsed).toString();
+        const nextParsed = assertSafeProxyTarget(nextUrl, activeBoundPort);
+        // Strip credentials if redirect crosses origin
+        if (nextParsed.origin !== currentParsed.origin) {
+          const stripped = {};
+          for (const [k, v] of Object.entries(reqHeaders)) {
+            const low = k.toLowerCase();
+            if (low === "authorization" || low === "x-goog-api-key" || low === "api-key") continue;
+            stripped[k] = v;
+          }
+          reqHeaders = stripped;
+        }
+        currentParsed = nextParsed;
+      }
+      const buf = await readResponseBytesWithLimit(
+        resp,
+        MAX_PROXY_RESPONSE_BYTES,
+        "自定义 API 响应体积超过 16MB 安全上限",
+      );
       return {
         status: resp.status,
         ok: resp.ok,
-        bodyText,
+        bodyText: buf.toString("utf8"),
       };
     } catch (err) {
       if (controller.signal.aborted) {
@@ -394,12 +541,15 @@ async function dispatchApi(cmd, body) {
           bodyText: JSON.stringify({ error: { message: `自定义 API 请求超时 (${timeoutMs}ms)` } }),
         };
       }
+      if (err instanceof Error && err.message.startsWith("安全策略拦截")) {
+        throw err;
+      }
       return {
         status: 503,
         ok: false,
         bodyText: JSON.stringify({
           error: {
-            message: `无法连接自定义 API (${rawUrl}): ${err instanceof Error ? err.message : String(err)}`,
+            message: `无法连接自定义 API (${currentParsed.origin}${currentParsed.pathname}): ${err instanceof Error ? err.message : String(err)}`,
           },
         }),
       };
@@ -419,19 +569,33 @@ async function dispatchApi(cmd, body) {
       throw new Error("无效的 Google 表格 ID");
     }
     const exportUrl = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(sid)}/export?format=xlsx`;
-    const resp = await fetch(exportUrl, { redirect: "follow" });
-    if (!resp.ok) {
-      throw new Error(`无法匿名导出该表格 (HTTP ${resp.status})，请在右上角「设置」登录 Google OAuth 授权账号`);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 30_000);
+    let resp;
+    try {
+      resp = await fetch(exportUrl, { redirect: "follow", signal: controller.signal });
+      if (resp.url) {
+        const finalHost = new URL(resp.url).hostname;
+        if (!isTrustedGoogleExportHost(finalHost)) {
+          throw new Error(`安全策略拦截：导出重定向到了非 Google 域名 (${finalHost})`);
+        }
+      }
+      if (!resp.ok) {
+        throw new Error(`无法匿名导出该表格 (HTTP ${resp.status})，请在右上角「设置」登录 Google OAuth 授权账号`);
+      }
+      const ct = resp.headers.get("content-type") || "";
+      if (ct.includes("text/html")) {
+        throw new Error("该 Google 表格未开启公开链接查看权限，请在右上角「设置」登录已授权的 Google 账号");
+      }
+      const buf = await readResponseBytesWithLimit(
+        resp,
+        MAX_PUBLIC_XLSX_BYTES,
+        "Google 表格导出体积超过 24MB 上限",
+      );
+      return buf.toString("base64");
+    } finally {
+      clearTimeout(timer);
     }
-    const ct = resp.headers.get("content-type") || "";
-    if (ct.includes("text/html")) {
-      throw new Error("该 Google 表格未开启公开链接查看权限，请在右上角「设置」登录已授权的 Google 账号");
-    }
-    const ab = await resp.arrayBuffer();
-    if (ab.byteLength > 24 * 1024 * 1024) {
-      throw new Error("Google 表格导出体积超过 24MB 上限");
-    }
-    return Buffer.from(ab).toString("base64");
   }
   if (cmd === "append_diag_log") {
     const logDir = path.join(getUserDataDir(), "logs");
@@ -460,7 +624,8 @@ async function dispatchApi(cmd, body) {
   }
   if (cmd === "record_token_usage") {
     const ledger = await readUsageLedgerAsync();
-    const items = Array.isArray(body.deltas) ? body.deltas : [body];
+    const rawItems = Array.isArray(body.deltas) ? body.deltas : [body];
+    const items = rawItems.slice(0, 200);
     for (const d of items) {
       if (!d || typeof d !== "object") continue;
       const date = String(d.date || "").trim();
@@ -468,10 +633,13 @@ async function dispatchApi(cmd, body) {
         d.providerMode === "openai_compatible" || d.providerMode === "gemini_custom_url"
           ? d.providerMode
           : "gemini_official";
-      const model = String(d.model || "unknown").trim() || "unknown";
+      const model = (String(d.model || "unknown").trim() || "unknown").slice(0, 140);
       if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
       const key = `${date}::${providerMode}::${model}`;
-      const prev = ledger.buckets[key] || {
+      if (FORBIDDEN_OBJ_KEYS.has(key)) continue;
+      const prev = Object.prototype.hasOwnProperty.call(ledger.buckets, key)
+        ? ledger.buckets[key]
+        : {
         date,
         providerMode,
         model,
@@ -513,17 +681,22 @@ async function dispatchApi(cmd, body) {
     if (body.currency === "¥" || body.currency === "$") {
       ledger.currency = body.currency;
     }
-    if (body.pricingByModel && typeof body.pricingByModel === "object") {
-      const cleaned = {};
+    if (body.pricingByModel && typeof body.pricingByModel === "object" && !Array.isArray(body.pricingByModel)) {
+      const cleaned = Object.create(null);
+      let count = 0;
       for (const [mKey, rule] of Object.entries(body.pricingByModel)) {
+        const safeKey = String(mKey || "").trim().slice(0, 140);
+        if (!safeKey || FORBIDDEN_OBJ_KEYS.has(safeKey)) continue;
         if (!rule || typeof rule !== "object") continue;
         const inP = Number(rule.inputPerMillion);
         const outP = Number(rule.outputPerMillion);
         if (Number.isFinite(inP) && Number.isFinite(outP) && inP >= 0 && outP >= 0) {
-          cleaned[String(mKey).trim()] = {
+          cleaned[safeKey] = {
             inputPerMillion: inP,
             outputPerMillion: outP,
           };
+          count += 1;
+          if (count >= 500) break;
         }
       }
       ledger.pricingByModel = cleaned;
@@ -533,7 +706,7 @@ async function dispatchApi(cmd, body) {
   }
   if (cmd === "clear_token_usage_ledger") {
     const ledger = await readUsageLedgerAsync();
-    ledger.buckets = {};
+    ledger.buckets = Object.create(null);
     const saved = persistUsageLedgerAsync(ledger);
     return { ...saved, storagePath: getUsageStatsFilePath() };
   }
@@ -578,11 +751,32 @@ function isTokenEqual(a, b) {
   return ba.length === bb.length && crypto.timingSafeEqual(ba, bb);
 }
 
-function isAllowedLocalOrigin(originHeader) {
+const BASE_SECURITY_HEADERS = {
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+  "Referrer-Policy": "no-referrer",
+};
+
+function isAllowedLocalHost(hostHeader, boundPort) {
+  if (!hostHeader) return false;
+  const normalized = String(hostHeader).trim().toLowerCase();
+  if (!boundPort) {
+    return /^127\.0\.0\.1(?::\d+)?$/.test(normalized) || /^localhost(?::\d+)?$/.test(normalized);
+  }
+  if (boundPort === 80 && (normalized === "127.0.0.1" || normalized === "localhost")) {
+    return true;
+  }
+  return normalized === `127.0.0.1:${boundPort}` || normalized === `localhost:${boundPort}`;
+}
+
+function isAllowedLocalOrigin(originHeader, boundPort) {
   if (!originHeader) return true;
   try {
     const u = new URL(originHeader);
-    return u.protocol === "http:" && (u.hostname === "127.0.0.1" || u.hostname === "localhost");
+    if (u.protocol !== "http:") return false;
+    if (u.hostname !== "127.0.0.1" && u.hostname !== "localhost") return false;
+    if (boundPort > 0 && Number(u.port || 80) !== boundPort) return false;
+    return true;
   } catch {
     return false;
   }
@@ -592,6 +786,7 @@ export async function startWorkbenchServer(opts = {}) {
   const isDev = opts.isDev !== undefined ? Boolean(opts.isDev) : process.argv.includes("--dev");
   const shouldOpenBrowser = opts.openBrowser !== undefined ? Boolean(opts.openBrowser) : true;
   const distDir = getDistDir();
+  const realDistDir = await fs.promises.realpath(distDir).catch(() => distDir);
 
   let vite = null;
   if (isDev) {
@@ -602,15 +797,24 @@ export async function startWorkbenchServer(opts = {}) {
     });
   }
 
+  let boundPort = 0;
+
   const server = http.createServer(async (req, res) => {
+    // Reject DNS rebinding attempts where Host header does not match our exact loopback listener
+    if (!isAllowedLocalHost(req.headers.host, boundPort)) {
+      res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8", ...BASE_SECURITY_HEADERS });
+      res.end("Forbidden Host");
+      return;
+    }
+
     const url = new URL(req.url || "/", "http://127.0.0.1");
 
     if (url.pathname.startsWith("/api/") && req.method === "POST") {
       if (
-        !isAllowedLocalOrigin(req.headers.origin) ||
+        !isAllowedLocalOrigin(req.headers.origin, boundPort) ||
         !isTokenEqual(req.headers["x-workbench-token"], SESSION_TOKEN)
       ) {
-        res.writeHead(403, { "Content-Type": "application/json" });
+        res.writeHead(403, { "Content-Type": "application/json", ...BASE_SECURITY_HEADERS });
         res.end(
           JSON.stringify({
             ok: false,
@@ -625,7 +829,7 @@ export async function startWorkbenchServer(opts = {}) {
       for await (const ch of req) {
         totalBytes += ch.length;
         if (totalBytes > MAX_API_BODY_BYTES) {
-          res.writeHead(413, { "Content-Type": "application/json" });
+          res.writeHead(413, { "Content-Type": "application/json", ...BASE_SECURITY_HEADERS });
           res.end(JSON.stringify({ ok: false, error: "请求体过大" }));
           return;
         }
@@ -636,10 +840,18 @@ export async function startWorkbenchServer(opts = {}) {
         const body = rawBody ? JSON.parse(rawBody) : {};
         const cmd = url.pathname.slice("/api/".length);
         const result = await dispatchApi(cmd, body);
-        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+        res.writeHead(200, {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "no-store",
+          ...BASE_SECURITY_HEADERS,
+        });
         res.end(JSON.stringify({ ok: true, result }));
       } catch (err) {
-        res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" });
+        res.writeHead(400, {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "no-store",
+          ...BASE_SECURITY_HEADERS,
+        });
         res.end(
           JSON.stringify({
             ok: false,
@@ -655,7 +867,21 @@ export async function startWorkbenchServer(opts = {}) {
       return;
     }
 
-    const relPath = url.pathname === "/" ? "index.html" : url.pathname.replace(/^\/+/, "");
+    let decodedPathname;
+    try {
+      decodedPathname = decodeURIComponent(url.pathname);
+    } catch {
+      res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8", ...BASE_SECURITY_HEADERS });
+      res.end("Bad Request");
+      return;
+    }
+    if (decodedPathname.includes("\0")) {
+      res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8", ...BASE_SECURITY_HEADERS });
+      res.end("Bad Request");
+      return;
+    }
+
+    const relPath = decodedPathname === "/" ? "index.html" : decodedPathname.replace(/^\/+/, "");
     const safePath = path.resolve(distDir, relPath);
     const relFromDist = path.relative(distDir, safePath);
     const insideDist = !relFromDist.startsWith("..") && !path.isAbsolute(relFromDist);
@@ -663,7 +889,14 @@ export async function startWorkbenchServer(opts = {}) {
     let targetFile = safePath;
     let stat = null;
     if (insideDist) {
-      stat = await fs.promises.stat(safePath).catch(() => null);
+      const realTarget = await fs.promises.realpath(safePath).catch(() => null);
+      if (realTarget) {
+        const relReal = path.relative(realDistDir, realTarget);
+        if (!relReal.startsWith("..") && !path.isAbsolute(relReal)) {
+          targetFile = realTarget;
+          stat = await fs.promises.stat(realTarget).catch(() => null);
+        }
+      }
     }
     if (!stat || stat.isDirectory()) {
       const indexFile = path.join(distDir, "index.html");
@@ -672,23 +905,27 @@ export async function startWorkbenchServer(opts = {}) {
         res.writeHead(200, {
           "Content-Type": "text/html; charset=utf-8",
           "Cache-Control": "no-store",
+          ...BASE_SECURITY_HEADERS,
         });
         res.end(indexBuf);
         return;
       }
-      res.writeHead(404);
+      res.writeHead(404, BASE_SECURITY_HEADERS);
       res.end("Not found");
       return;
     }
 
     const ext = path.extname(targetFile).toLowerCase();
-    const headers = { "Content-Type": MIME_MAP[ext] || "application/octet-stream" };
+    const headers = {
+      "Content-Type": MIME_MAP[ext] || "application/octet-stream",
+      ...BASE_SECURITY_HEADERS,
+    };
     if (ext === ".html") {
       headers["Cache-Control"] = "no-store";
     }
     const fileBuf = await fs.promises.readFile(targetFile).catch(() => null);
     if (!fileBuf) {
-      res.writeHead(404);
+      res.writeHead(404, BASE_SECURITY_HEADERS);
       res.end("Not found");
       return;
     }
@@ -701,8 +938,14 @@ export async function startWorkbenchServer(opts = {}) {
     server.once("error", reject);
     server.listen(requestedPort, "127.0.0.1", () => {
       const addr = server.address();
+      boundPort = addr.port;
+      activeBoundPort = addr.port;
       const launchUrl = `http://127.0.0.1:${addr.port}/?wb_token=${SESSION_TOKEN}`;
-      console.log(`字幕断行工作台已启动: ${launchUrl}`);
+      if (!isDev && !shouldOpenBrowser && !process.argv.includes("--no-open")) {
+        console.log(`字幕断行工作台已启动: http://127.0.0.1:${addr.port}/ (会话令牌已隐藏)`);
+      } else {
+        console.log(`字幕断行工作台已启动: ${launchUrl}`);
+      }
       if (shouldOpenBrowser) {
         launchNativeLikeWindow(launchUrl);
       }

@@ -1,5 +1,5 @@
 import { GoogleSheetsClient, type TokenProvider } from "../google/sheets-client";
-import { parseGoogleResourceUrl } from "../google/url-parser";
+import { buildCanonicalGoogleSheetUrl, parseGoogleResourceUrl } from "../google/url-parser";
 import { detectLanguageSpecFromText, getActiveLineBreakSpecs } from "../linebreak/presets";
 import { parseXlsxFirstSheetRawRows } from "../linebreak/xlsx-reader";
 import type { QaBatchItem } from "./types";
@@ -7,10 +7,10 @@ import type { QaBatchItem } from "./types";
 function extractGoogleSheetUrl(raw: string): string {
   const s = (raw || "").trim();
   if (!s) return "";
-  const m = /https?:\/\/docs\.google\.com\/spreadsheets\/d\/[a-zA-Z0-9_-]+[^\s"']*/i.exec(s);
-  if (m) return m[0];
   const parsed = parseGoogleResourceUrl(s, "sheet");
-  return parsed && parsed.kind === "sheet" ? s : "";
+  return parsed && parsed.kind === "sheet"
+    ? buildCanonicalGoogleSheetUrl(parsed.id, parsed.gid)
+    : "";
 }
 
 /**

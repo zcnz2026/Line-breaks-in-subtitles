@@ -66,6 +66,32 @@ export function runRegexRules(
   const overrides = loadRegexOverrides();
   const disabledSet = new Set(overrides.disabledRuleIdsByLang[spec.code] ?? []);
 
+  // Pre-compile validated user custom regex rules once outside the row loop (prevents repeated compilation & caps pattern length)
+  const compiledCustomRules: Array<{
+    id: string;
+    label: string;
+    detail: string;
+    severity: "error" | "warn";
+    re: RegExp;
+  }> = [];
+  if (options.checkLangPunctRegex) {
+    for (const cr of profile.customRules ?? []) {
+      if (!cr.enabled || !cr.pattern || cr.pattern.length > 300) continue;
+      const safeFlags = String(cr.flags ?? "u").replace(/[^gimsuy]/g, "") || "u";
+      try {
+        compiledCustomRules.push({
+          id: cr.id,
+          label: cr.label,
+          detail: cr.detail,
+          severity: cr.severity,
+          re: new RegExp(cr.pattern, safeFlags),
+        });
+      } catch {
+        // ignore malformed user regex
+      }
+    }
+  }
+
   const issues: QaIssue[] = [];
   let seq = 0;
   const nextId = (prefix: string, rIdx: number) => `${prefix}_${rIdx}_${++seq}`;
@@ -246,27 +272,22 @@ export function runRegexRules(
         }
       }
 
-      // User-defined custom regex rules for this language
-      for (const cr of profile.customRules ?? []) {
-        if (!cr.enabled || !cr.pattern) continue;
-        try {
-          const re = new RegExp(cr.pattern, cr.flags ?? "u");
-          if (re.test(trimmed)) {
-            issues.push({
-              id: nextId(`rx_custom_${cr.id}`, ar.rowIndex),
-              module: "regex",
-              ruleId: "regex_lang_special",
-              severity: cr.severity,
-              rowIndex: ar.rowIndex,
-              excelRowNumber: ar.excelRowNumber,
-              smartLineId: ar.smartLineId,
-              title: cr.label,
-              detail: cr.detail,
-              originalText: text,
-            });
-          }
-        } catch {
-          // ignore malformed user regex
+      // User-defined custom regex rules for this language (pre-compiled safely outside row loop)
+      for (const cr of compiledCustomRules) {
+        cr.re.lastIndex = 0;
+        if (cr.re.test(trimmed)) {
+          issues.push({
+            id: nextId(`rx_custom_${cr.id}`, ar.rowIndex),
+            module: "regex",
+            ruleId: "regex_lang_special",
+            severity: cr.severity,
+            rowIndex: ar.rowIndex,
+            excelRowNumber: ar.excelRowNumber,
+            smartLineId: ar.smartLineId,
+            title: cr.label,
+            detail: cr.detail,
+            originalText: text,
+          });
         }
       }
     }

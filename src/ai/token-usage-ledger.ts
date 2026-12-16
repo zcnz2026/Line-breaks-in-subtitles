@@ -71,12 +71,24 @@ export function formatLocalDayKey(d = new Date()): string {
   return `${y}-${m}-${day}`;
 }
 
+const FORBIDDEN_LEDGER_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function filterSafeRecord<T>(raw: unknown): Record<string, T> {
+  const out: Record<string, T> = Object.create(null);
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw as Record<string, T>)) {
+    if (!k || FORBIDDEN_LEDGER_KEYS.has(k)) continue;
+    out[k] = v;
+  }
+  return out;
+}
+
 function createEmptyLedger(): TokenUsageLedgerData {
   return {
     version: 1,
     currency: "$",
-    pricingByModel: {},
-    buckets: {},
+    pricingByModel: Object.create(null),
+    buckets: Object.create(null),
   };
 }
 
@@ -90,9 +102,8 @@ function loadLocalMirror(): TokenUsageLedgerData {
           return {
             version: 1,
             currency: p.currency === "¥" ? "¥" : "$",
-            pricingByModel:
-              p.pricingByModel && typeof p.pricingByModel === "object" ? p.pricingByModel : {},
-            buckets: p.buckets && typeof p.buckets === "object" ? p.buckets : {},
+            pricingByModel: filterSafeRecord<ModelPricingRule>(p.pricingByModel),
+            buckets: filterSafeRecord<DailyModelUsageBucket>(p.buckets),
             storagePath: typeof p.storagePath === "string" ? p.storagePath : undefined,
           };
         }
@@ -422,7 +433,11 @@ export function formatProviderLabel(mode: AiProviderMode): string {
 }
 
 function csvEscape(val: string | number): string {
-  const s = String(val ?? "");
+  let s = String(val ?? "");
+  // Neutralize CSV formula injection (CWE-1236) for untrusted string values (e.g. custom model IDs)
+  if (typeof val === "string" && /^[=+\-@\t\r]/.test(s)) {
+    s = `'${s}`;
+  }
   if (/[",\r\n]/.test(s)) {
     return `"${s.replace(/"/g, '""')}"`;
   }

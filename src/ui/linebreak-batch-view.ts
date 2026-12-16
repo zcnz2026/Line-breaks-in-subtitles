@@ -1,3 +1,4 @@
+import { sanitizeHttpUrl } from "../google/url-parser";
 import { saveBatchQueueCheckpoint } from "../linebreak/checkpoint-store";
 import { getActiveLineBreakSpecs, resolveLineBreakSpec } from "../linebreak/presets";
 import type { BatchLineBreakItem } from "../linebreak/types";
@@ -63,10 +64,12 @@ export function renderBatchItemStatusCellHtml(item: BatchLineBreakItem): string 
         return `<span class="settings-status-pill pill-warn" title="${esc(item.errorMessage ?? "")}">已存断点 (${item.doneAiRows}/${item.totalAiRows})</span>`;
       case "ready_review":
         return `<span class="settings-status-pill pill-info">预览就绪 · 待确认写入</span>`;
-      case "completed":
-        return item.outputSheetUrl
-          ? `<a href="${esc(item.outputSheetUrl)}" target="_blank" rel="noopener noreferrer" class="settings-status-pill pill-ok" style="text-decoration:none" title="点击在浏览器打开新建的工作表">已写入 ${esc(item.outputSheetTitle || "_已断行")} ↗</a>`
+      case "completed": {
+        const safeOutUrl = sanitizeHttpUrl(item.outputSheetUrl);
+        return safeOutUrl
+          ? `<a href="${esc(safeOutUrl)}" target="_blank" rel="noopener noreferrer" class="settings-status-pill pill-ok" style="text-decoration:none" title="点击在浏览器打开新建的工作表">已写入 ${esc(item.outputSheetTitle || "_已断行")} ↗</a>`
           : `<span class="settings-status-pill pill-ok">已写入 ${esc(item.outputSheetTitle || "_已断行")}</span>`;
+      }
       case "error":
         return `<span class="settings-status-pill pill-err" title="${esc(item.errorMessage ?? "")}">异常（悬停看原因）</span>`;
     }
@@ -191,6 +194,7 @@ export function renderLineBreakBatchStage(
         : `<span class="field-hint">—</span>`;
 
       const canWriteThis = item.status === "ready_review";
+      const safeSourceUrl = sanitizeHttpUrl(item.sourceUrl);
 
       return `
         <tr>
@@ -198,7 +202,7 @@ export function renderLineBreakBatchStage(
           <td>
             <div class="batch-title-row">
               <strong class="batch-doc-title" title="${esc(item.label)}">${esc(item.label)}</strong>
-              <a href="${esc(item.sourceUrl)}" target="_blank" rel="noopener noreferrer" class="batch-ext-link" title="在浏览器打开原始 Google 表格">原表 ↗</a>
+              ${safeSourceUrl ? `<a href="${esc(safeSourceUrl)}" target="_blank" rel="noopener noreferrer" class="batch-ext-link" title="在浏览器打开原始 Google 表格">原表 ↗</a>` : ""}
             </div>
           </td>
           <td>

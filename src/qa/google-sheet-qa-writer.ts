@@ -466,7 +466,9 @@ export async function writeQaResultToGoogleSheet(
 
     if (backTransColIdx >= 0 && patch.finalTargetText.trim()) {
       const btLet = colIndexToLetters(backTransColIdx);
-      const destLang = report.assist.backTranslateTarget;
+      const destLang = /^[a-zA-Z0-9-]{2,10}$/.test(report.assist.backTranslateTarget)
+        ? report.assist.backTranslateTarget
+        : "ZH";
       formulaUpdates.push({
         range: `${qTitle}!${btLet}${rNum}`,
         values: [[`=IFERROR(GoogleTranslate(${targetColLet}${rNum},"auto","${destLang}"),"")`]],

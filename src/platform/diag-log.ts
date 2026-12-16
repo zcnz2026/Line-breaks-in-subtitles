@@ -10,13 +10,30 @@ const MAX_LOG_ENTRIES = 400;
 const entries: DiagLogEntry[] = [];
 const listeners = new Set<() => void>();
 
+/**
+ * Strips API keys, OAuth tokens, client secrets, and query-param credentials from log text
+ * BEFORE storing in browser memory, printing to DevTools console, or exporting `.txt` logs.
+ */
+export function redactSensitiveLogText(raw: string): string {
+  return String(raw || "")
+    .replace(/Bearer\s+[A-Za-z0-9._~+/-]+=*/gi, "Bearer [REDACTED]")
+    .replace(/\bya29\.[A-Za-z0-9._-]+/g, "[REDACTED_OAUTH_TOKEN]")
+    .replace(/\b1\/\/[0-9A-Za-z_-]{20,}/g, "[REDACTED_REFRESH_TOKEN]")
+    .replace(/\bGOCSPX-[0-9A-Za-z_-]{15,}/g, "[REDACTED_CLIENT_SECRET]")
+    .replace(/\bAIza[0-9A-Za-z_-]{20,}/g, "[REDACTED_API_KEY]")
+    .replace(/\bAQ\.[0-9A-Za-z._-]{20,}/g, "[REDACTED_VERTEX_KEY]")
+    .replace(/\bsk-[0-9A-Za-z_-]{16,}/g, "[REDACTED_CUSTOM_KEY]")
+    .replace(/([?&](?:key|api_key|access_token|refresh_token|wb_token)=)[^&\s"'<>]+/gi, "$1[REDACTED]")
+    .replace(/("(?:client_secret|refresh_token|access_token|api_key)"\s*:\s*")[^"]+(")/gi, "$1[REDACTED]$2");
+}
+
 function formatDetail(detail: unknown): string | undefined {
   if (detail === undefined || detail === null || detail === "") return undefined;
-  if (typeof detail === "string") return detail;
+  if (typeof detail === "string") return redactSensitiveLogText(detail);
   try {
-    return JSON.stringify(detail, null, 2);
+    return redactSensitiveLogText(JSON.stringify(detail, null, 2));
   } catch {
-    return String(detail);
+    return redactSensitiveLogText(String(detail));
   }
 }
 
@@ -85,12 +102,12 @@ function persistToHostDiskLog(entry: DiagLogEntry): void {
   }
 }
 
-function pushEntry(level: DiagLogEntry["level"], module: string, message: string, detail?: unknown): void {
+function pushEntry(level: DiagLogEntry["level"], module: string, message: string, detail?: unknown): DiagLogEntry {
   const entry: DiagLogEntry = {
     time: new Date().toISOString(),
     level,
     module,
-    message,
+    message: redactSensitiveLogText(message),
     detail: formatDetail(detail),
   };
   entries.push(entry);
@@ -99,22 +116,23 @@ function pushEntry(level: DiagLogEntry["level"], module: string, message: string
   }
   persistToHostDiskLog(entry);
   scheduleNotify();
+  return entry;
 }
 
 export const diagLog = {
   info(tag: string, msg: string, detail?: unknown): void {
-    pushEntry("INFO", tag, msg, detail);
+    const entry = pushEntry("INFO", tag, msg, detail);
     if (typeof process !== "undefined" && process.env?.DEBUG_LINEBREAK) {
-      console.log(`[INFO][${tag}] ${msg}`, detail ?? "");
+      console.log(`[INFO][${tag}] ${entry.message}`, entry.detail ?? "");
     }
   },
   warn(tag: string, msg: string, detail?: unknown): void {
-    pushEntry("WARN", tag, msg, detail);
-    console.warn(`[WARN][${tag}] ${msg}`, detail ?? "");
+    const entry = pushEntry("WARN", tag, msg, detail);
+    console.warn(`[WARN][${tag}] ${entry.message}`, entry.detail ?? "");
   },
   error(tag: string, msg: string, detail?: unknown): void {
-    pushEntry("ERROR", tag, msg, detail);
-    console.error(`[ERROR][${tag}] ${msg}`, detail ?? "");
+    const entry = pushEntry("ERROR", tag, msg, detail);
+    console.error(`[ERROR][${tag}] ${entry.message}`, entry.detail ?? "");
   },
   getEntries(): readonly DiagLogEntry[] {
     return entries;

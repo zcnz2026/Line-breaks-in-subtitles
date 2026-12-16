@@ -18,6 +18,62 @@ interface PersistedLineBreakRuleStore {
   globalConfig: GlobalLineBreakRuleConfig;
 }
 
+const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function sanitizeFontFamily(raw: unknown): string {
+  return String(raw || "")
+    .replace(/[^a-zA-Z0-9\s\-_.,\u4e00-\u9fff]/g, "")
+    .trim()
+    .slice(0, 64) || "Times New Roman";
+}
+
+function sanitizeCustomSpecsMap(raw: unknown): Record<string, LineBreakLanguageSpec> {
+  const out: Record<string, LineBreakLanguageSpec> = Object.create(null);
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+    const cleanKey = key.trim();
+    if (!cleanKey || cleanKey.length > 40 || FORBIDDEN_KEYS.has(cleanKey)) continue;
+    if (!val || typeof val !== "object" || Array.isArray(val)) continue;
+    const sp = val as Partial<LineBreakLanguageSpec>;
+    const singleMax = Number.isFinite(Number(sp.singleMax)) ? Math.max(10, Math.min(120, Math.trunc(Number(sp.singleMax)))) : 46;
+    const doubleMax = Number.isFinite(Number(sp.doubleMax)) ? Math.max(singleMax + 4, Math.min(200, Math.trunc(Number(sp.doubleMax)))) : 84;
+    out[cleanKey] = {
+      ...(sp as LineBreakLanguageSpec),
+      code: cleanKey,
+      name: String(sp.name || cleanKey).trim().slice(0, 64) || cleanKey,
+      aliases: Array.isArray(sp.aliases) ? sp.aliases.map((a) => String(a || "").trim()).filter(Boolean).slice(0, 30) : [],
+      mode: sp.mode === "ruler" ? "ruler" : "char",
+      tier: sp.tier === 1 || sp.tier === 2 || sp.tier === 3 ? sp.tier : 2,
+      fontFamily: sanitizeFontFamily(sp.fontFamily),
+      fontSizePt: Number.isFinite(Number(sp.fontSizePt)) ? Math.max(8, Math.min(32, Number(sp.fontSizePt))) : 12,
+      dir: sp.dir === "rtl" ? "rtl" : "ltr",
+      singleMax,
+      doubleMax,
+      softNoBreakMax: Number.isFinite(Number(sp.softNoBreakMax)) ? Math.max(singleMax, Math.min(140, Math.trunc(Number(sp.softNoBreakMax)))) : singleMax + 4,
+      earlySplitSentenceMin: Number.isFinite(Number(sp.earlySplitSentenceMin)) ? Math.max(20, Math.min(180, Math.trunc(Number(sp.earlySplitSentenceMin)))) : 73,
+      compactSameScreenMax: Number.isFinite(Number(sp.compactSameScreenMax)) ? Math.max(doubleMax, Math.min(220, Math.trunc(Number(sp.compactSameScreenMax)))) : doubleMax + 8,
+      sentenceEndChars:
+        Array.isArray(sp.sentenceEndChars) && sp.sentenceEndChars.length > 0
+          ? sp.sentenceEndChars.map((c) => String(c || "").trim()).filter(Boolean).slice(0, 20)
+          : [".", "?", "!", "…"],
+    };
+  }
+  return out;
+}
+
+function sanitizeGlobalConfig(raw: unknown): GlobalLineBreakRuleConfig {
+  const g = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Partial<GlobalLineBreakRuleConfig>) : {};
+  const minR = Number(g.minLineRatio ?? DEFAULT_GLOBAL_LINEBREAK_RULES.minLineRatio);
+  const maxR = Number(g.maxLineRatio ?? DEFAULT_GLOBAL_LINEBREAK_RULES.maxLineRatio);
+  const shortW = Number(g.minShortScreenWarn ?? DEFAULT_GLOBAL_LINEBREAK_RULES.minShortScreenWarn);
+  return {
+    minLineRatio: Number.isFinite(minR) && minR > 0.05 && minR <= 1 ? minR : DEFAULT_GLOBAL_LINEBREAK_RULES.minLineRatio,
+    maxLineRatio: Number.isFinite(maxR) && maxR >= 1 && maxR < 10 ? maxR : DEFAULT_GLOBAL_LINEBREAK_RULES.maxLineRatio,
+    minShortScreenWarn: Number.isFinite(shortW) && shortW >= 0 && shortW <= 45 ? shortW : DEFAULT_GLOBAL_LINEBREAK_RULES.minShortScreenWarn,
+    globalCustomPrompt: typeof g.globalCustomPrompt === "string" ? g.globalCustomPrompt.trim().slice(0, 8000) : "",
+  };
+}
+
 let cachedStore: PersistedLineBreakRuleStore | null = null;
 
 function loadStore(): PersistedLineBreakRuleStore {
@@ -28,14 +84,8 @@ function loadStore(): PersistedLineBreakRuleStore {
       if (raw) {
         const parsed = JSON.parse(raw) as Partial<PersistedLineBreakRuleStore>;
         cachedStore = {
-          customSpecsByCode:
-            parsed.customSpecsByCode && typeof parsed.customSpecsByCode === "object"
-              ? parsed.customSpecsByCode
-              : {},
-          globalConfig: {
-            ...DEFAULT_GLOBAL_LINEBREAK_RULES,
-            ...(parsed.globalConfig ?? {}),
-          },
+          customSpecsByCode: sanitizeCustomSpecsMap(parsed.customSpecsByCode),
+          globalConfig: sanitizeGlobalConfig(parsed.globalConfig),
         };
         return cachedStore;
       }
@@ -44,7 +94,7 @@ function loadStore(): PersistedLineBreakRuleStore {
     // ignore storage errors
   }
   cachedStore = {
-    customSpecsByCode: {},
+    customSpecsByCode: Object.create(null),
     globalConfig: { ...DEFAULT_GLOBAL_LINEBREAK_RULES },
   };
   return cachedStore;
@@ -91,11 +141,12 @@ export function hasCustomOverrideForLang(code: string): boolean {
 export function upsertCustomLineBreakSpec(spec: LineBreakLanguageSpec): void {
   const st = loadStore();
   const cleanCode = spec.code.trim();
-  if (!cleanCode) return;
+  if (!cleanCode || FORBIDDEN_KEYS.has(cleanCode)) return;
   st.customSpecsByCode[cleanCode] = {
     ...spec,
     code: cleanCode,
     name: spec.name.trim() || cleanCode,
+    fontFamily: sanitizeFontFamily(spec.fontFamily),
     aliases: spec.aliases.map((a) => a.trim()).filter(Boolean),
     sentenceEndChars:
       spec.sentenceEndChars.length > 0 ? spec.sentenceEndChars : [".", "?", "!", "…"],
@@ -104,6 +155,7 @@ export function upsertCustomLineBreakSpec(spec: LineBreakLanguageSpec): void {
 }
 
 export function removeCustomOrResetLangSpec(code: string): void {
+  if (!code || FORBIDDEN_KEYS.has(code)) return;
   const st = loadStore();
   delete st.customSpecsByCode[code];
   persistStore();
@@ -111,7 +163,7 @@ export function removeCustomOrResetLangSpec(code: string): void {
 
 export function resetAllLineBreakCustomizations(): void {
   cachedStore = {
-    customSpecsByCode: {},
+    customSpecsByCode: Object.create(null),
     globalConfig: { ...DEFAULT_GLOBAL_LINEBREAK_RULES },
   };
   persistStore();
@@ -125,19 +177,13 @@ export function importLineBreakCustomizationsJson(rawJson: string): {
   specCount: number;
 } {
   const parsed = JSON.parse(rawJson) as Partial<PersistedLineBreakRuleStore>;
-  if (!parsed || typeof parsed !== "object") {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new Error("无效的断行规则配置文件格式");
   }
-  const specs =
-    parsed.customSpecsByCode && typeof parsed.customSpecsByCode === "object"
-      ? parsed.customSpecsByCode
-      : {};
+  const specs = sanitizeCustomSpecsMap(parsed.customSpecsByCode);
   cachedStore = {
     customSpecsByCode: specs,
-    globalConfig: {
-      ...DEFAULT_GLOBAL_LINEBREAK_RULES,
-      ...(parsed.globalConfig ?? {}),
-    },
+    globalConfig: sanitizeGlobalConfig(parsed.globalConfig),
   };
   persistStore();
   return { specCount: Object.keys(specs).length };
