@@ -250,6 +250,16 @@ export interface QaRunReport {
   originalSheetName?: string;
 }
 
+export interface SubtitleLineBreakReadiness {
+  isLikelyUnbroken: boolean;
+  totalContentRows: number;
+  atRowCount: number;
+  continuationRowCount: number;
+  overSingleNoAtCount: number;
+  overDoubleNoAtCount: number;
+  summary: string;
+}
+
 export interface QaBatchItem {
   id: string;
   masterExcelRow: number;
@@ -257,11 +267,11 @@ export interface QaBatchItem {
   category: string;
   langCode: string;
   langDetected: boolean;
-  /** D col: original pre-linebreak script URL */
+  /** Optional pre-linebreak original script URL (e.g. col B 原底稿 or supply master col D) */
   originalUrl: string;
-  /** J col: line-broken subtitle script URL */
+  /** Target line-broken subtitle script URL (e.g. col C 断行稿 or supply master col J) */
   subtitleUrl: string;
-  status: "queued" | "running" | "checked" | "writing" | "written" | "error";
+  status: "queued" | "running" | "checked" | "writing" | "written" | "skipped_unbroken" | "error";
   errorCount: number;
   warnCount: number;
   fixableCount: number;
@@ -269,4 +279,12 @@ export interface QaBatchItem {
   errorMessage?: string;
   report?: QaRunReport;
   workbookSheet?: ImportedSubtitleSheet;
+  /** Cached visible tabs of the target Google spreadsheet so users can preview & switch tabs before checking */
+  availableTabs?: Array<{ sheetId: number; title: string }>;
+  selectedSheetId?: number;
+  selectedSheetTitle?: string;
+  /** Line-break readiness check of the currently loaded sheet (guards against running QA on unbroken raw scripts) */
+  readiness?: SubtitleLineBreakReadiness;
+  /** Cached pre-linebreak original sheet if loaded */
+  originalSheet?: ImportedSubtitleSheet | null;
 }

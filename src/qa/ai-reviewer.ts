@@ -1,10 +1,12 @@
 import {
   GeminiAbortedError,
+  GeminiBatchTimeoutError,
   GeminiPoolExhaustedError,
   type GeminiPoolClient,
 } from "../ai/gemini-client";
 import type { LineBreakLanguageSpec } from "../linebreak/types";
 import { diagLog } from "../platform/diag-log";
+import type { AiProviderMode, GeminiThinkingLevel } from "../types/config";
 import type { QaAnalyzedRow, QaIssue, QaRowGroup } from "./types";
 
 const SAFETY_OVERRIDE_HEADER = [
@@ -95,12 +97,96 @@ const AI_INTEGRITY_DISAMBIG_SCHEMA = {
 };
 
 /**
- * Gemini 4 Hydrogen has a 1,048,576-token context window & 65,536-token output pool,
- * while Free Tier only allows 20 RPD/project. Batching 220 screens (~12K compact tokens)
- * per call reduces an 862-row episode from 40 calls down to just 4 calls while giving AI
- * ~15 minutes of continuous story context for proper-noun consistency.
+ * Default screens per AI QA batch (safe baseline for dual-stage PART 1 + PART 2 audits).
+ * Historical 220-screen batches caused Gemini 4 Hydrogen (HIGH thinking) to spend
+ * 15K–35K+ thinking tokens in a single call, routinely exceeding 120–180s timeouts.
  */
-export const QA_AI_SCREENS_PER_BATCH = 220;
+export const QA_AI_SCREENS_PER_BATCH = 60;
+
+/** Minimum screen count eligible for automatic halving after consecutive timeouts. */
+export const QA_AI_MIN_SPLIT_SCREENS = 25;
+
+/** Cap concurrent workers for heavy dual-stage QA calls to avoid shared-project RPM bursts. */
+export const QA_AI_MAX_CONCURRENCY = 4;
+
+/** Idle/stall timeout (ms) between incoming SSE chunks during live QA audits. */
+const QA_AI_STREAM_IDLE_TIMEOUT_MS = 120_000;
+
+export interface ResolveQaAiBatchSizeOptions {
+  model?: string;
+  thinkingLevel?: GeminiThinkingLevel;
+  providerMode?: AiProviderMode;
+  customBatchSize?: number;
+  keyCount?: number;
+  hasAnyPaidKey?: boolean;
+  combinedMode?: boolean;
+}
+
+/**
+ * Computes an adaptive, timeout-safe screen batch size for AI subtitle QA audits
+ * based on model family, thinking depth, single vs dual-stage workload, and key pool size.
+ */
+export function resolveQaAiBatchSize(opts: ResolveQaAiBatchSizeOptions = {}): number {
+  const custom = Math.trunc(Number(opts.customBatchSize) || 0);
+  if (custom >= 10) {
+    return Math.min(180, custom);
+  }
+  if (opts.providerMode === "openai_compatible") {
+    return 40;
+  }
+  const model = (opts.model || "").trim().toLowerCase();
+  if (/^gemma-4-/.test(model)) {
+    return 25;
+  }
+  const combined = opts.combinedMode !== false;
+  const level = opts.thinkingLevel ?? "high";
+  let base: number;
+  if (combined) {
+    base = level === "xhigh" ? 45 : level === "high" ? 60 : level === "medium" ? 80 : 100;
+  } else {
+    base = level === "xhigh" ? 60 : level === "high" ? 80 : level === "medium" ? 110 : 130;
+  }
+  // Slightly widen for a single 20-RPD free key to conserve daily quota without hitting the 220-screen timeout cliff.
+  const isSingleFreeLowRpd =
+    !opts.hasAnyPaidKey &&
+    opts.keyCount === 1 &&
+    /^gemini-(?:4-hydrogen|3\.[68]-flash|3-flash|2\.5-flash(?!-lite))/i.test(model);
+  if (isSingleFreeLowRpd) {
+    base = Math.min(100, base + 20);
+  }
+  return base;
+}
+
+function countChunkScreens(groups: QaRowGroup[]): number {
+  let total = 0;
+  for (const g of groups) total += g.rows.length;
+  return total;
+}
+
+function splitGroupsNearHalf(groups: QaRowGroup[]): [QaRowGroup[], QaRowGroup[]] {
+  const total = countChunkScreens(groups);
+  const half = total / 2;
+  let running = 0;
+  let bestIdx = 1;
+  let bestDiff = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < groups.length - 1; i += 1) {
+    running += groups[i].rows.length;
+    const diff = Math.abs(running - half);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      bestIdx = i + 1;
+    }
+  }
+  return [groups.slice(0, bestIdx), groups.slice(bestIdx)];
+}
+
+function compareOrderPaths(a: number[], b: number[]): number {
+  const len = Math.min(a.length, b.length);
+  for (let i = 0; i < len; i += 1) {
+    if (a[i] !== b[i]) return a[i] - b[i];
+  }
+  return a.length - b.length;
+}
 
 function stripAtAndSpaces(s: string): string {
   return (s || "").replace(/@/g, "").replace(/\s+/g, "").trim();
@@ -187,6 +273,10 @@ export interface AiQaReviewOptions {
   onProgress?: (percent: number, msg: string) => void;
   shouldStop?: () => boolean;
   signal?: AbortSignal;
+  /** Optional explicit screen batch size override (primarily for tests/tuning). */
+  batchSizeOverride?: number;
+  /** Optional explicit max concurrent workers override. */
+  maxConcurrency?: number;
 }
 
 /**
@@ -203,14 +293,65 @@ export async function runAiDualStageReview(opts: AiQaReviewOptions): Promise<QaI
   const rowByIdx = new Map<number, QaAnalyzedRow>();
   for (const ar of analyzedRows) rowByIdx.set(ar.rowIndex, ar);
 
-  const chunks = chunkRowGroups(groups, QA_AI_SCREENS_PER_BATCH);
+  const combinedMode = runPart1 && runPart2;
+  const stageTag = combinedMode ? "AI 双阶段合审" : runPart1 ? "AI 断行审核" : "AI 译文终审";
+  const modelName = geminiClient.primaryModel || "unknown";
+  const thinkingLevel = geminiClient.activeThinkingLevel ?? "high";
+  const isMockClient = Boolean(geminiClient.hasCustomFetch || !geminiClient.primaryModel);
+  const activeBatchSize =
+    opts.batchSizeOverride && opts.batchSizeOverride >= 5
+      ? Math.trunc(opts.batchSizeOverride)
+      : resolveQaAiBatchSize({
+          model: geminiClient.primaryModel,
+          thinkingLevel,
+          providerMode: geminiClient.activeProviderMode,
+          customBatchSize: geminiClient.configuredBatchSize,
+          keyCount: geminiClient.keyCount,
+          hasAnyPaidKey: geminiClient.hasAnyPaidKey,
+          combinedMode,
+        });
+
+  const chunks = chunkRowGroups(groups, activeBatchSize);
   if (chunks.length === 0) return [];
 
-  const issues: QaIssue[] = [];
+  const totalScreens = chunks.reduce((s, ch) => s + countChunkScreens(ch), 0);
+  let completedScreens = 0;
+  let completedTasks = 0;
+  let totalPlannedTasks = chunks.length;
   let seq = 0;
   let abortedByPoolErr: Error | null = null;
+  let fatalUnexpectedErr: unknown = null;
+  let stopScheduling = false;
 
-  const pushPart1Findings = (findings: RawPart1Finding[]) => {
+  interface QaBatchTask {
+    label: string;
+    groups: QaRowGroup[];
+    screens: number;
+    orderPath: number[];
+  }
+
+  const pendingQueue: QaBatchTask[] = chunks.map((ch, idx) => ({
+    label: `第 ${idx + 1}/${chunks.length} 批`,
+    groups: ch,
+    screens: countChunkScreens(ch),
+    orderPath: [idx],
+  }));
+  const completedResults: Array<{ orderPath: number[]; issues: QaIssue[] }> = [];
+  const rawConcurrency =
+    opts.maxConcurrency !== undefined
+      ? Math.max(1, Math.trunc(opts.maxConcurrency))
+      : isMockClient
+        ? 1
+        : Math.max(1, Math.trunc(geminiClient.recommendedConcurrency ?? 1));
+  const workerCount = Math.max(1, Math.min(QA_AI_MAX_CONCURRENCY, rawConcurrency, pendingQueue.length));
+
+  diagLog.info(
+    stageTag,
+    `模型 ${modelName}（思考 ${String(thinkingLevel).toUpperCase()}）· 自适应 ${activeBatchSize} 屏/批 → 共 ${chunks.length} 批（${totalScreens} 屏），开启 ${workerCount} 线程并发（SSE 流式保活 · 超时自动拆半）`,
+  );
+
+  const buildPart1Issues = (findings: RawPart1Finding[]): QaIssue[] => {
+    const out: QaIssue[] = [];
     for (const f of findings) {
       const ar = rowByIdx.get(f.rowIndex);
       if (!ar) continue;
@@ -222,7 +363,7 @@ export async function runAiDualStageReview(opts: AiQaReviewOptions): Promise<QaI
         cleanSuggested !== ar.target &&
         stripAtAndSpaces(cleanSuggested) === stripAtAndSpaces(ar.target);
 
-      issues.push({
+      out.push({
         id: `ai_p1_${ar.rowIndex}_${++seq}`,
         module: "ai",
         ruleId: "ai_part1_linebreak",
@@ -239,15 +380,17 @@ export async function runAiDualStageReview(opts: AiQaReviewOptions): Promise<QaI
           : {}),
       });
     }
+    return out;
   };
 
-  const pushPart2Findings = (findings: RawPart2Finding[]) => {
+  const buildPart2Issues = (findings: RawPart2Finding[]): QaIssue[] => {
+    const out: QaIssue[] = [];
     for (const f of findings) {
       const ar = rowByIdx.get(f.rowIndex);
       if (!ar) continue;
       const cleanSuggested = (f.suggestedText || "").replace(/[\r\n]+/g, " ").trim();
       const cleanReason = (f.reason || "").replace(/[\r\n]+/g, " ").trim();
-      issues.push({
+      out.push({
         id: `ai_p2_${ar.rowIndex}_${++seq}`,
         module: "ai",
         ruleId: "ai_part2_translation",
@@ -264,6 +407,7 @@ export async function runAiDualStageReview(opts: AiQaReviewOptions): Promise<QaI
           : {}),
       });
     }
+    return out;
   };
 
   const part1RulesBlock = [
@@ -290,9 +434,6 @@ export async function runAiDualStageReview(opts: AiQaReviewOptions): Promise<QaI
     "- 无问题时返回空数组 []。",
   ].join("\n");
 
-  const combinedMode = runPart1 && runPart2;
-  const stageTag = combinedMode ? "AI 双阶段合审" : runPart1 ? "AI 断行审核" : "AI 译文终审";
-
   const systemInstruction = [
     SAFETY_OVERRIDE_HEADER,
     "",
@@ -309,22 +450,44 @@ export async function runAiDualStageReview(opts: AiQaReviewOptions): Promise<QaI
     .filter(Boolean)
     .join("\n");
 
-  for (let cIdx = 0; cIdx < chunks.length; cIdx += 1) {
-    if (shouldStop?.() || signal?.aborted) break;
-    const chunkScreens = chunks[cIdx].reduce((s, g) => s + g.rows.length, 0);
+  const waiters: Array<() => void> = [];
+  const notifyWorkers = () => {
+    while (waiters.length > 0) {
+      waiters.shift()?.();
+    }
+  };
+  let inFlight = 0;
+
+  const waitForWork = () =>
+    new Promise<void>((resolve) => {
+      waiters.push(resolve);
+    });
+
+  const runTask = async (task: QaBatchTask) => {
+    const canSplit = task.groups.length >= 2 && task.screens > QA_AI_MIN_SPLIT_SCREENS;
+    const callOptions = {
+      signal,
+      ...(isMockClient
+        ? {}
+        : {
+            preferStream: true,
+            timeoutMs: QA_AI_STREAM_IDLE_TIMEOUT_MS,
+          }),
+      ...(canSplit ? { maxConsecutiveTimeouts: 2 } : {}),
+    };
+
     diagLog.info(
       stageTag,
-      `请求第 ${cIdx + 1}/${chunks.length} 批（${chunkScreens} 屏 · 大窗合并省配额）...`,
+      `请求 ${task.label}（${task.screens} 屏 · 模型 ${modelName}${canSplit ? "" : " · 最小分片持续重试"}）...`,
     );
-    onProgress?.(
-      Math.round(((cIdx + 0.35) / chunks.length) * 100),
-      `${stageTag} 第 ${cIdx + 1}/${chunks.length} 批（${chunkScreens} 屏）...`,
-    );
+    const startPct = totalScreens > 0 ? Math.min(95, Math.round(((completedScreens + task.screens * 0.25) / totalScreens) * 100)) : 20;
+    onProgress?.(startPct, `${stageTag} ${task.label}（${completedScreens}/${totalScreens} 屏 · ${workerCount} 线程）...`);
 
     const tChunk = Date.now();
-    const compactBody = serializeGroupsForPrompt(chunks[cIdx]);
+    const compactBody = serializeGroupsForPrompt(task.groups);
 
     try {
+      const taskIssues: QaIssue[] = [];
       if (combinedMode) {
         const resp = await geminiClient.generateStructuredJson<{
           part1Findings?: RawPart1Finding[];
@@ -335,15 +498,14 @@ export async function runAiDualStageReview(opts: AiQaReviewOptions): Promise<QaI
             userPrompt: `请对以下连续字幕同时完成 PART 1（严重断行/分屏问题，写入 part1Findings）和 PART 2（漏标点/大小写/致命错漏译与语病，写入 part2Findings）审核：\n${compactBody}`,
             jsonSchema: AI_DUAL_STAGE_SCHEMA,
           },
-          { signal },
+          callOptions,
         );
         const p1 = resp.part1Findings ?? [];
         const p2 = resp.part2Findings ?? [];
-        pushPart1Findings(p1);
-        pushPart2Findings(p2);
+        taskIssues.push(...buildPart1Issues(p1), ...buildPart2Issues(p2));
         diagLog.info(
           stageTag,
-          `第 ${cIdx + 1}/${chunks.length} 批完成（${((Date.now() - tChunk) / 1000).toFixed(1)}s）：PART1 检出 ${p1.length} 处，PART2 检出 ${p2.length} 处`,
+          `${task.label} 完成（${((Date.now() - tChunk) / 1000).toFixed(1)}s）：PART1 检出 ${p1.length} 处，PART2 检出 ${p2.length} 处`,
         );
       } else if (runPart1) {
         const resp = await geminiClient.generateStructuredJson<{
@@ -354,13 +516,13 @@ export async function runAiDualStageReview(opts: AiQaReviewOptions): Promise<QaI
             userPrompt: `请审核以下连续字幕，仅返回存在严重同屏 @ 断行或跨屏拆分语义问题的条目：\n${compactBody}`,
             jsonSchema: AI_PART1_SCHEMA,
           },
-          { signal },
+          callOptions,
         );
         const p1 = resp.findings ?? [];
-        pushPart1Findings(p1);
+        taskIssues.push(...buildPart1Issues(p1));
         diagLog.info(
           stageTag,
-          `第 ${cIdx + 1}/${chunks.length} 批完成（${((Date.now() - tChunk) / 1000).toFixed(1)}s）：检出 ${p1.length} 处`,
+          `${task.label} 完成（${((Date.now() - tChunk) / 1000).toFixed(1)}s）：检出 ${p1.length} 处`,
         );
       } else {
         const resp = await geminiClient.generateStructuredJson<{
@@ -371,40 +533,127 @@ export async function runAiDualStageReview(opts: AiQaReviewOptions): Promise<QaI
             userPrompt: `请对照中文与英文审核以下连续字幕，仅返回存在实质性致命错误（漏标点/大小写错误/错漏译/语病/时态/阴阳性/拼写）的条目：\n${compactBody}`,
             jsonSchema: AI_PART2_SCHEMA,
           },
-          { signal },
+          callOptions,
         );
         const p2 = resp.findings ?? [];
-        pushPart2Findings(p2);
+        taskIssues.push(...buildPart2Issues(p2));
         diagLog.info(
           stageTag,
-          `第 ${cIdx + 1}/${chunks.length} 批完成（${((Date.now() - tChunk) / 1000).toFixed(1)}s）：检出 ${p2.length} 处`,
+          `${task.label} 完成（${((Date.now() - tChunk) / 1000).toFixed(1)}s）：检出 ${p2.length} 处`,
         );
       }
+      completedResults.push({ orderPath: task.orderPath, issues: taskIssues });
+      completedScreens += task.screens;
+      completedTasks += 1;
       onProgress?.(
-        Math.round(((cIdx + 1) / chunks.length) * 100),
-        `${stageTag} 已完成 ${cIdx + 1}/${chunks.length} 批`,
+        totalScreens > 0 ? Math.min(100, Math.round((completedScreens / totalScreens) * 100)) : 100,
+        `${stageTag} 已完成 ${completedTasks}/${totalPlannedTasks} 批（${completedScreens}/${totalScreens} 屏）`,
       );
     } catch (err) {
       if (err instanceof GeminiAbortedError || signal?.aborted || shouldStop?.()) {
+        if (!stopScheduling) {
+          diagLog.warn(
+            stageTag,
+            `已按人工指令在 ${task.label} 停止，已保留全部规则与已完成批次结果`,
+          );
+        }
+        stopScheduling = true;
+        return;
+      }
+      if (err instanceof GeminiBatchTimeoutError && canSplit) {
+        const [leftGroups, rightGroups] = splitGroupsNearHalf(task.groups);
+        const leftScreens = countChunkScreens(leftGroups);
+        const rightScreens = countChunkScreens(rightGroups);
+        totalPlannedTasks += 1;
         diagLog.warn(
           stageTag,
-          `已按人工指令在第 ${cIdx + 1}/${chunks.length} 批停止，已保留全部规则与已完成批次结果`,
+          `${task.label}（${task.screens} 屏）连续超时，锁定 ${modelName} 不降级，自动拆半为 ${leftScreens} 屏 + ${rightScreens} 屏重试...`,
         );
-        break;
+        pendingQueue.unshift(
+          {
+            label: `${task.label}a`,
+            groups: leftGroups,
+            screens: leftScreens,
+            orderPath: [...task.orderPath, 0],
+          },
+          {
+            label: `${task.label}b`,
+            groups: rightGroups,
+            screens: rightScreens,
+            orderPath: [...task.orderPath, 1],
+          },
+        );
+        onProgress?.(
+          totalScreens > 0 ? Math.min(95, Math.round((completedScreens / totalScreens) * 100)) : 30,
+          `${stageTag} ${task.label} 超时，已自动拆半为 ${leftScreens}+${rightScreens} 屏重试...`,
+        );
+        return;
       }
       if (err instanceof GeminiPoolExhaustedError) {
-        abortedByPoolErr = err;
-        diagLog.error(
-          stageTag,
-          `第 ${cIdx + 1}/${chunks.length} 批中止，已保留此前全部规则与已完成批次结果：${err.message}`,
+        if (!abortedByPoolErr) {
+          abortedByPoolErr = err;
+          diagLog.error(
+            stageTag,
+            `${task.label} 中止，已保留此前全部规则与已完成批次结果：${err.message}`,
+          );
+        }
+        stopScheduling = true;
+        return;
+      }
+      if (!fatalUnexpectedErr) fatalUnexpectedErr = err;
+      stopScheduling = true;
+    }
+  };
+
+  const runWorker = async (workerIdx: number) => {
+    if (!isMockClient && workerIdx > 0 && workerCount > 1) {
+      await new Promise<void>((resolve) => {
+        const t = setTimeout(resolve, workerIdx * 600);
+        signal?.addEventListener(
+          "abort",
+          () => {
+            clearTimeout(t);
+            resolve();
+          },
+          { once: true },
         );
+      });
+    }
+    while (true) {
+      if (stopScheduling || shouldStop?.() || signal?.aborted) {
         break;
       }
-      throw err;
+      const next = pendingQueue.shift();
+      if (!next) {
+        if (inFlight === 0) break;
+        await waitForWork();
+        continue;
+      }
+      inFlight += 1;
+      try {
+        await runTask(next);
+      } finally {
+        inFlight -= 1;
+        notifyWorkers();
+      }
     }
+    notifyWorkers();
+  };
+
+  await Promise.all(Array.from({ length: workerCount }, (_, idx) => runWorker(idx)));
+
+  if (fatalUnexpectedErr) {
+    throw fatalUnexpectedErr;
   }
 
-  if (abortedByPoolErr) {
+  completedResults.sort((a, b) => compareOrderPaths(a.orderPath, b.orderPath));
+  const issues: QaIssue[] = [];
+  for (const r of completedResults) {
+    issues.push(...r.issues);
+  }
+
+  const poolErr = abortedByPoolErr as Error | null;
+  if (poolErr) {
     issues.unshift({
       id: "ai_pool_interrupted",
       module: "ai",
@@ -414,7 +663,7 @@ export async function runAiDualStageReview(opts: AiQaReviewOptions): Promise<QaI
       excelRowNumber: 0,
       smartLineId: "全局",
       title: "AI 深度审核因配额或服务器拥堵提前中止（已保留全部规则与已完成批次结果）",
-      detail: abortedByPoolErr.message,
+      detail: poolErr.message,
     });
   }
 

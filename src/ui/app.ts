@@ -52,9 +52,12 @@ import {
   pauseActiveQaRun,
   sendCurrentLineBreakWorkbookToQa,
   setAllSafeQaFixes,
+  switchQaBatchItemSheet,
   switchQaSheet,
   syncQaToGoogleSheet,
   toggleQaIssueFix,
+  updateQaBatchItemLang,
+  updateQaBatchItemTargetCol,
   writeQaBatchItemToGoogleSheet,
 } from "./qa-runner-controller";
 import { renderQaStage } from "./qa-stage";
@@ -178,7 +181,11 @@ export async function mountWorkbenchApp(appRoot: HTMLElement): Promise<void> {
         onRejectAllFixes: () => setAllSafeQaFixes(false),
         onRunSingleBatchItem: (itemId) => void executeQaBatchQueue({ singleItemId: itemId }),
         onWriteSingleBatchItem: (itemId) => void writeQaBatchItemToGoogleSheet(itemId),
-        onInspectBatchItem: inspectQaBatchItem,
+        onInspectBatchItem: (itemId) => void inspectQaBatchItem(itemId),
+        onSwitchBatchItemSheet: (itemId, sheetId) => void switchQaBatchItemSheet(itemId, sheetId),
+        onSwitchSingleSheet: switchQaSheet,
+        onChangeBatchItemLang: updateQaBatchItemLang,
+        onChangeBatchItemTargetCol: updateQaBatchItemTargetCol,
       });
 
       installDialogLightDismissFallback(document);

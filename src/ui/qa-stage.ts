@@ -1,9 +1,10 @@
 import { sanitizeHttpUrl } from "../google/url-parser";
-import { resolveLineBreakSpec } from "../linebreak/presets";
+import { getActiveLineBreakSpecs, resolveLineBreakSpec } from "../linebreak/presets";
 import { isGreenFillRgb } from "../linebreak/tokenizer";
 import type { ImportedSubtitleSheet } from "../linebreak/types";
 import { colIndexToLetters } from "../linebreak/xlsx-writer";
 import { buildQaAppliedPlan } from "../qa/fix-plan";
+import { assessSubtitleLineBreakReadiness, isLikelyLineBrokenTabTitle } from "../qa/readiness";
 import type { QaIssue, QaModuleId, QaRunReport } from "../qa/types";
 import { icons } from "./icons";
 import {
@@ -60,6 +61,10 @@ export interface QaStageActions {
   onRunSingleBatchItem: (itemId: string) => void;
   onWriteSingleBatchItem: (itemId: string) => void;
   onInspectBatchItem: (itemId: string) => void;
+  onSwitchBatchItemSheet: (itemId: string, sheetId: number) => void;
+  onSwitchSingleSheet: (sheetName: string) => void;
+  onChangeBatchItemLang: (itemId: string, langCode: string) => void;
+  onChangeBatchItemTargetCol: (itemId: string, targetCol: number) => void;
 }
 
 export function isQaIssueFixed(iss: QaIssue): boolean {
@@ -103,6 +108,23 @@ function renderNoticeHtml(): string {
 
 function renderBusyBannerHtml(): string {
   if (!store.busy) return "";
+  const kind = store.qa.busyKind;
+  if (kind === "loading") {
+    return renderLiveProgressBannerHtml({
+      labelId: "qa-stage-prog-lbl",
+      text: store.progressText || "正在加载表格数据...",
+      percent: store.progressPercent > 0 ? store.progressPercent : null,
+      subHint: "表格数据加载中（尚未开始检查）",
+    });
+  }
+  if (kind === "writing") {
+    return renderLiveProgressBannerHtml({
+      labelId: "qa-stage-prog-lbl",
+      text: store.progressText || "正在写回 Google 副本子表...",
+      percent: store.progressPercent > 0 ? store.progressPercent : null,
+      subHint: "云端副本写入中（不修改原表）",
+    });
+  }
   return renderLiveProgressBannerHtml({
     labelId: "qa-stage-prog-lbl",
     text: store.progressText || "正在执行字幕检查...",
@@ -110,7 +132,7 @@ function renderBusyBannerHtml(): string {
     subHint:
       store.qa.options.runAiPart1LineBreak || store.qa.options.runAiPart2Translation
         ? `含 AI 终审 · ${getActiveAiModelName()}`
-        : "规则引擎运行中",
+        : "规则引擎检查中",
     pauseButtonId: "btn-qa-stage-pause",
     pauseLabel: "停止检查",
   });
@@ -126,8 +148,13 @@ function renderBatchQueueStage(container: HTMLElement, actions: QaStageActions):
         ${renderNoticeHtml()}
         ${renderBusyBannerHtml()}
         <div class="empty-guide" style="flex:1;overflow-y:auto">
-          <h2>供稿总表批量巡检队列</h2>
-          <p>在左侧粘贴《新闻报道-供稿》Google 表格链接或导入本地 <code>.xlsx</code>，自动配对 <strong>D 列（可以录音的原定稿）</strong> 与 <strong>J 列（剪辑推字幕用的断行稿）</strong>，一键批量体检并生成 <code>_已检查</code> 副本子表。</p>
+          <h2>批量检查队列（先预览确认 · 再执行检查）</h2>
+          <p>在左侧粘贴批量检查总表 Google 表格链接或导入本地 <code>.xlsx</code>：<strong>A 列放稿件名称</strong>，<strong>B 列放原底稿（可选）</strong>，<strong>C 列放断行后字幕稿</strong>（也支持只放断行稿，或兼容供稿总表）。</p>
+          <ol>
+            <li>导入后，可在队列中先点任意稿件的<strong>「预览」</strong>查看工作表、目标字幕列与内容是否正确（多子表可直接在预览页切换）；</li>
+            <li>确认无误后，可在预览页直接点<strong>「开始检查此表」</strong>，或返回列表一键执行全部<strong>「开始批量检查」</strong>；</li>
+            <li>检查完成后按需勾选一键修复，再生成 <code>_已检查</code> 副本子表（绝不改原表）。</li>
+          </ol>
         </div>
         ${renderLiveLogDockHtml()}
       </main>
@@ -138,6 +165,14 @@ function renderBatchQueueStage(container: HTMLElement, actions: QaStageActions):
 
   const checkedCnt = items.filter((i) => i.status === "checked" || i.status === "written").length;
   const writtenCnt = items.filter((i) => i.status === "written").length;
+  const allSpecs = getActiveLineBreakSpecs();
+  const renderLangOptions = (selectedCode: string) =>
+    allSpecs
+      .map(
+        (s) =>
+          `<option value="${esc(s.code)}" ${s.code === selectedCode ? "selected" : ""}>${esc(s.name)} (${esc(s.code)})</option>`,
+      )
+      .join("");
 
   container.innerHTML = `
     <main class="inspector-stage" id="qa-inspector">
@@ -145,7 +180,7 @@ function renderBatchQueueStage(container: HTMLElement, actions: QaStageActions):
       ${renderBusyBannerHtml()}
       <div class="batch-queue-header">
         <div class="batch-summary-left">
-          <span class="batch-queue-title">${esc(qa.batchTitle || "供稿总表巡检队列")}</span>
+          <span class="batch-queue-title">${esc(qa.batchTitle || "批量检查队列")}</span>
           <span class="settings-status-pill pill-muted">共 ${items.length} 份</span>
           <span class="settings-status-pill pill-info">已检 ${checkedCnt}</span>
           <span class="settings-status-pill pill-ok">已写回 ${writtenCnt}</span>
@@ -155,13 +190,14 @@ function renderBatchQueueStage(container: HTMLElement, actions: QaStageActions):
         <table class="batch-queue-table">
           <thead>
             <tr>
-              <th style="width:60px">行号</th>
-              <th style="width:260px">稿件名称</th>
-              <th style="width:84px">语种</th>
-              <th style="width:96px">原稿配对</th>
+              <th style="width:48px">行号</th>
+              <th style="width:220px">稿件名称</th>
+              <th style="width:170px">工作表 (Sheet)</th>
+              <th style="width:136px">语种</th>
+              <th style="width:102px">原底稿配对</th>
               <th style="width:116px">状态</th>
-              <th style="width:140px">问题统计</th>
-              <th style="width:240px">操作</th>
+              <th style="width:114px">问题统计</th>
+              <th style="width:236px">操作</th>
             </tr>
           </thead>
           <tbody>
@@ -172,20 +208,51 @@ function renderBatchQueueStage(container: HTMLElement, actions: QaStageActions):
                     ? `<span class="settings-status-pill pill-ok">已写回 _已检查</span>`
                     : item.status === "checked"
                       ? `<span class="settings-status-pill pill-info">检查完成</span>`
-                      : item.status === "running" || item.status === "writing"
-                        ? `<span class="settings-status-pill pill-warn">处理中...</span>`
-                        : item.status === "error"
-                          ? `<span class="settings-status-pill pill-err">失败</span>`
-                          : `<span class="settings-status-pill pill-muted">待巡检</span>`;
+                      : item.status === "running"
+                        ? `<span class="settings-status-pill pill-warn">检查中...</span>`
+                        : item.status === "writing"
+                          ? `<span class="settings-status-pill pill-warn">写回中...</span>`
+                          : item.status === "skipped_unbroken"
+                            ? `<span class="settings-status-pill pill-warn" title="检测到 0 处或极少 @ 断行且大量长句超限，已防误检拦截">未断行(已跳过)</span>`
+                            : item.status === "error"
+                              ? `<span class="settings-status-pill pill-err">失败</span>`
+                              : `<span class="settings-status-pill pill-muted">待检查</span>`;
+                const safeSubUrl = sanitizeHttpUrl(item.subtitleUrl);
+                const tabs = item.availableTabs ?? [];
+                const sheetCellHtml =
+                  tabs.length > 1
+                    ? `<select class="select-input select-compact" data-qa-batch-sheet="${esc(item.id)}" ${store.busy ? "disabled" : ""} title="切换待检查的工作表（已自动优先匹配 _已断行 / 成品）">
+                        ${tabs
+                          .map((t) => {
+                            const tag = isLikelyLineBrokenTabTitle(t.title) ? " [已断行]" : "";
+                            return `<option value="${t.sheetId}" ${t.sheetId === item.selectedSheetId ? "selected" : ""}>${esc(t.title + tag)}</option>`;
+                          })
+                          .join("")}
+                      </select>`
+                    : `<span class="field-hint">${esc(item.selectedSheetTitle || "默认工作表")}</span>`;
+                const loadedMeta = item.workbookSheet
+                  ? item.readiness?.isLikelyUnbroken
+                    ? `<div class="batch-err-subtext">⚠️ ${esc(item.readiness.summary)}</div>`
+                    : `<div class="field-hint" style="margin-block-start:2px">已载入：${item.workbookSheet.rows.length} 行 · ${item.readiness?.atRowCount ?? 0} 处 @ · ${colIndexToLetters(item.workbookSheet.columnMap.targetCol)} 列</div>`
+                  : "";
                 return `
                   <tr>
                     <td class="batch-col-num">${item.masterExcelRow}</td>
                     <td>
-                      <div class="batch-doc-title" title="${esc(item.label)}">${esc(item.label)}</div>
-                      ${item.errorMessage ? `<div class="batch-err-subtext">${esc(item.errorMessage)}</div>` : ""}
+                      <div class="batch-title-row">
+                        <div class="batch-doc-title" title="${esc(item.label)}">${esc(item.label)}</div>
+                        ${safeSubUrl ? `<a href="${esc(safeSubUrl)}" target="_blank" rel="noopener noreferrer" class="batch-ext-link" title="在浏览器打开断行稿 Google 表格">原表 ↗</a>` : ""}
+                      </div>
+                      ${loadedMeta}
+                      ${item.errorMessage && !item.readiness?.isLikelyUnbroken ? `<div class="batch-err-subtext">${esc(item.errorMessage)}</div>` : ""}
                     </td>
-                    <td><code>${esc(item.langCode)}</code></td>
-                    <td>${item.originalUrl ? `<span class="settings-status-pill pill-ok">已配对 D 列</span>` : `<span class="settings-status-pill pill-muted">无原稿</span>`}</td>
+                    <td>${sheetCellHtml}</td>
+                    <td>
+                      <select class="select-input select-compact" data-qa-batch-lang="${esc(item.id)}" ${store.busy ? "disabled" : ""}>
+                        ${renderLangOptions(item.langCode)}
+                      </select>
+                    </td>
+                    <td>${item.originalUrl ? `<span class="settings-status-pill pill-ok">已配对原底稿</span>` : `<span class="settings-status-pill pill-muted">无原底稿</span>`}</td>
                     <td>${stPill}</td>
                     <td>
                       ${
@@ -196,8 +263,8 @@ function renderBatchQueueStage(container: HTMLElement, actions: QaStageActions):
                     </td>
                     <td class="batch-actions-td">
                       <div class="batch-actions-row">
-                        <button type="button" class="btn btn-compact" data-qa-batch-run="${esc(item.id)}" ${store.busy ? "disabled" : ""}>检查</button>
-                        <button type="button" class="btn btn-compact" data-qa-batch-inspect="${esc(item.id)}" ${!item.report ? "disabled" : ""}>预览结果</button>
+                        <button type="button" class="btn btn-compact" data-qa-batch-inspect="${esc(item.id)}" ${store.busy ? "disabled" : ""} title="${item.report ? "查看检查结果与修复项" : "先载入并预览原表格内容、核对工作表与字幕列"}">${item.report ? "预览结果" : "预览"}</button>
+                        <button type="button" class="btn btn-compact" data-qa-batch-run="${esc(item.id)}" ${store.busy ? "disabled" : ""}>${item.report ? "重检" : "检查"}</button>
                         <button type="button" class="btn btn-compact" data-qa-batch-write="${esc(item.id)}" ${store.busy || !item.report ? "disabled" : ""}>写回副本</button>
                         ${(() => {
                           const safeOut = sanitizeHttpUrl(item.outputSheetUrl);
@@ -227,6 +294,22 @@ function renderBatchQueueStage(container: HTMLElement, actions: QaStageActions):
   });
   container.querySelectorAll<HTMLButtonElement>("[data-qa-batch-write]").forEach((btn) => {
     btn.addEventListener("click", () => actions.onWriteSingleBatchItem(btn.dataset.qaBatchWrite!));
+  });
+  container.querySelectorAll<HTMLSelectElement>("[data-qa-batch-lang]").forEach((sel) => {
+    sel.addEventListener("change", () => {
+      if (sel.dataset.qaBatchLang) {
+        actions.onChangeBatchItemLang(sel.dataset.qaBatchLang, sel.value);
+      }
+    });
+  });
+  container.querySelectorAll<HTMLSelectElement>("[data-qa-batch-sheet]").forEach((sel) => {
+    sel.addEventListener("change", () => {
+      const id = sel.dataset.qaBatchSheet;
+      const sid = parseInt(sel.value, 10);
+      if (id && !Number.isNaN(sid)) {
+        actions.onSwitchBatchItemSheet(id, sid);
+      }
+    });
   });
 }
 
@@ -589,7 +672,13 @@ export function renderQaStage(container: HTMLElement, actions: QaStageActions): 
     return;
   }
 
-  const spec = report?.langSpec ?? resolveLineBreakSpec(qa.langCode);
+  const inspectingItem =
+    qa.mode === "batch" && qa.batchInspectingItemId
+      ? qa.batchItems.find((i) => i.id === qa.batchInspectingItemId) ?? null
+      : null;
+  const activeLangCode = inspectingItem?.langCode ?? qa.langCode;
+  const spec = report?.langSpec ?? resolveLineBreakSpec(activeLangCode);
+  const readiness = inspectingItem?.readiness ?? assessSubtitleLineBreakReadiness(sheet, spec);
   const canWriteCloud = Boolean(sheet.sourceSpreadsheetId || qa.outputSheetUrl.trim());
   const globalIssues = report ? report.issues.filter((i) => i.rowIndex < 0) : [];
   const rowIssues = report ? report.issues.filter((i) => i.rowIndex >= 0) : [];
@@ -611,12 +700,16 @@ export function renderQaStage(container: HTMLElement, actions: QaStageActions): 
   const directActionsHtml = `
     ${
       qa.batchInspectingItemId
-        ? `<button type="button" id="btn-qa-back-batch" class="btn btn-compact">← 返回巡检列表</button>`
+        ? `<button type="button" id="btn-qa-back-batch" class="btn btn-compact" ${store.busy ? "disabled" : ""}>← 返回批量列表</button>`
         : ""
     }
     ${
       store.busy
-        ? `<button type="button" id="btn-qa-stage-stop-inline" class="btn btn-compact">⏸ 停止检查</button>`
+        ? qa.busyKind === "checking"
+          ? `<button type="button" id="btn-qa-stage-stop-inline" class="btn btn-compact">⏸ 停止检查</button>`
+          : qa.busyKind === "writing"
+            ? `<button type="button" class="btn btn-compact" disabled>⏳ 正在写回...</button>`
+            : `<button type="button" class="btn btn-compact" disabled>⏳ 正在加载...</button>`
         : `<button type="button" id="btn-qa-stage-run" class="btn btn-compact ${!report ? "btn-primary" : ""}">
             ${icons.play}
             <span>${report ? "重新检查此表" : "开始检查此表"}</span>
@@ -656,7 +749,15 @@ export function renderQaStage(container: HTMLElement, actions: QaStageActions): 
         ${aiRowIssues.length > 0 ? filterTab("ai", "AI终审", qa.viewMode === "sheet" ? aiRowCount : aiRowIssues.length) : ""}
       </div>
     `
-    : `<span class="col-chip">${store.busy ? "检查运行中..." : `原样预览 · 共 ${sheet.rows.length} 行 · 待检查`}</span>`;
+    : `<span class="col-chip">${
+        store.busy
+          ? qa.busyKind === "checking"
+            ? "检查运行中..."
+            : qa.busyKind === "writing"
+              ? "正在写回..."
+              : "正在加载表格..."
+          : `原样预览 · 共 ${sheet.rows.length} 行 · 含 ${readiness.atRowCount} 处 @ · 待检查`
+      }</span>`;
 
   const summaryChipsHtml = report
     ? `
@@ -681,6 +782,92 @@ export function renderQaStage(container: HTMLElement, actions: QaStageActions): 
           spec.doubleMax,
         );
 
+  const batchPreviewMetaBarHtml = (() => {
+    if (!inspectingItem) return "";
+    const allSpecs = getActiveLineBreakSpecs();
+    const tabs = inspectingItem.availableTabs ?? [];
+    const mainHeader = sheet.headerRows[sheet.headerRows.length - 1] ?? [];
+    const colCount = Math.max(mainHeader.length, sheet.rows[0]?.rawCells.length ?? 0);
+    const tabSelectHtml =
+      tabs.length > 1
+        ? `<label style="display:inline-flex;align-items:center;gap:0.35rem;font-size:12px;white-space:nowrap;flex-shrink:0">
+            <span style="white-space:nowrap">工作表</span>
+            <select id="sel-qa-batch-sheet" class="select-input select-compact" ${store.busy ? "disabled" : ""}>
+              ${tabs
+                .map((t) => {
+                  const tag = isLikelyLineBrokenTabTitle(t.title) ? " [已断行]" : "";
+                  return `<option value="${t.sheetId}" ${t.sheetId === inspectingItem.selectedSheetId ? "selected" : ""}>${esc(t.title + tag)}</option>`;
+                })
+                .join("")}
+            </select>
+          </label>`
+        : `<span class="col-chip">工作表：${esc(inspectingItem.selectedSheetTitle || sheet.sheetName)}</span>`;
+    const langSelectHtml = `
+      <label style="display:inline-flex;align-items:center;gap:0.35rem;font-size:12px;white-space:nowrap;flex-shrink:0">
+        <span style="white-space:nowrap">语种</span>
+        <select id="sel-qa-batch-inspect-lang" class="select-input select-compact" ${store.busy ? "disabled" : ""}>
+          ${allSpecs
+            .map(
+              (s) =>
+                `<option value="${esc(s.code)}" ${s.code === inspectingItem.langCode ? "selected" : ""}>${esc(s.name)} (${esc(s.code)})</option>`,
+            )
+            .join("")}
+        </select>
+      </label>
+    `;
+    const targetColSelectHtml =
+      colCount > 0
+        ? `<label style="display:inline-flex;align-items:center;gap:0.35rem;font-size:12px;white-space:nowrap;flex-shrink:0">
+            <span style="white-space:nowrap">目标字幕列</span>
+            <select id="sel-qa-batch-target-col" class="select-input select-compact" ${store.busy ? "disabled" : ""}>
+              ${Array.from({ length: colCount }, (_, c) => {
+                const letStr = colIndexToLetters(c);
+                const h = (mainHeader[c] ?? "").trim();
+                return `<option value="${c}" ${c === sheet.columnMap.targetCol ? "selected" : ""}>${esc(h ? `${letStr} 列 · ${h.slice(0, 14)}` : `${letStr} 列`)}</option>`;
+              }).join("")}
+            </select>
+          </label>`
+        : "";
+    return `
+      <div class="inspector-toolbar" style="border-block-end:1px solid var(--border-subtle, #e2e8f0);gap:0.6rem;flex-wrap:wrap">
+        <strong style="font-size:13px;white-space:nowrap">${esc(inspectingItem.label)}</strong>
+        ${inspectingItem.originalUrl ? `<span class="settings-status-pill pill-ok">已配对原底稿</span>` : `<span class="settings-status-pill pill-muted">无原底稿</span>`}
+        ${tabSelectHtml}
+        ${langSelectHtml}
+        ${targetColSelectHtml}
+      </div>
+    `;
+  })();
+
+  const unbrokenGuardBannerHtml = (() => {
+    if (!readiness.isLikelyUnbroken) return "";
+    const switchButtonsHtml = inspectingItem
+      ? (inspectingItem.availableTabs ?? [])
+          .filter((t) => t.sheetId !== inspectingItem.selectedSheetId && isLikelyLineBrokenTabTitle(t.title))
+          .slice(0, 3)
+          .map(
+            (t) =>
+              `<button type="button" class="btn btn-compact btn-primary" data-qa-quick-batch-tab="${t.sheetId}" ${store.busy ? "disabled" : ""}>一键切换至「${esc(t.title)}」</button>`,
+          )
+          .join("")
+      : (qa.workbook?.sheetNames ?? [])
+          .filter((n) => n !== sheet.sheetName && isLikelyLineBrokenTabTitle(n))
+          .slice(0, 3)
+          .map(
+            (n) =>
+              `<button type="button" class="btn btn-compact btn-primary" data-qa-quick-single-tab="${esc(n)}" ${store.busy ? "disabled" : ""}>一键切换至「${esc(n)}」</button>`,
+          )
+          .join("");
+    return `
+      <div class="qa-global-alerts">
+        <div class="qa-global-item is-error" style="display:flex;align-items:center;justify-content:space-between;gap:0.6rem;flex-wrap:wrap">
+          <span><strong>[防误检提醒]</strong> 当前工作表「${esc(sheet.sheetName)}」${esc(readiness.summary)}。直接检查未断行原稿会产生大量无效报错并浪费 AI 额度，请先切换为已断行工作表。</span>
+          ${switchButtonsHtml ? `<div style="display:inline-flex;gap:0.4rem;flex-wrap:wrap">${switchButtonsHtml}</div>` : ""}
+        </div>
+      </div>
+    `;
+  })();
+
   container.innerHTML = `
     <main class="inspector-stage" id="qa-inspector">
       ${renderNoticeHtml()}
@@ -693,6 +880,9 @@ export function renderQaStage(container: HTMLElement, actions: QaStageActions): 
         </div>
         ${summaryChipsHtml}
       </div>
+
+      ${batchPreviewMetaBarHtml}
+      ${unbrokenGuardBannerHtml}
 
       ${
         globalIssues.length > 0
@@ -758,6 +948,38 @@ export function renderQaStage(container: HTMLElement, actions: QaStageActions): 
     store.qa.batchInspectingItemId = null;
     notifyStateChanged();
   });
+  if (inspectingItem) {
+    container.querySelector<HTMLSelectElement>("#sel-qa-batch-sheet")?.addEventListener("change", (e) => {
+      const sid = parseInt((e.target as HTMLSelectElement).value, 10);
+      if (!Number.isNaN(sid)) {
+        actions.onSwitchBatchItemSheet(inspectingItem.id, sid);
+      }
+    });
+    container.querySelector<HTMLSelectElement>("#sel-qa-batch-inspect-lang")?.addEventListener("change", (e) => {
+      actions.onChangeBatchItemLang(inspectingItem.id, (e.target as HTMLSelectElement).value);
+    });
+    container.querySelector<HTMLSelectElement>("#sel-qa-batch-target-col")?.addEventListener("change", (e) => {
+      const col = parseInt((e.target as HTMLSelectElement).value, 10);
+      if (!Number.isNaN(col)) {
+        actions.onChangeBatchItemTargetCol(inspectingItem.id, col);
+      }
+    });
+    container.querySelectorAll<HTMLButtonElement>("[data-qa-quick-batch-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const sid = parseInt(btn.dataset.qaQuickBatchTab || "", 10);
+        if (!Number.isNaN(sid)) {
+          actions.onSwitchBatchItemSheet(inspectingItem.id, sid);
+        }
+      });
+    });
+  } else {
+    container.querySelectorAll<HTMLButtonElement>("[data-qa-quick-single-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const name = btn.dataset.qaQuickSingleTab;
+        if (name) actions.onSwitchSingleSheet(name);
+      });
+    });
+  }
   container.querySelector("#btn-qa-stage-run")?.addEventListener("click", actions.onRunQa);
   container.querySelector("#btn-qa-stage-stop-inline")?.addEventListener("click", actions.onPauseQa);
   container.querySelector("#btn-qa-stage-sync")?.addEventListener("click", actions.onSyncGoogleSheet);

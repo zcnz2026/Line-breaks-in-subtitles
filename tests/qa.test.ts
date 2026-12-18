@@ -1,14 +1,27 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import type { GeminiPoolClient } from "../src/ai/gemini-client";
+import {
+  GeminiBatchTimeoutError,
+  GeminiPoolClient,
+} from "../src/ai/gemini-client";
 import { resolveLineBreakSpec } from "../src/linebreak/presets";
 import type { ImportedSubtitleRow, ImportedSubtitleSheet } from "../src/linebreak/types";
 import { parseXlsxToSubtitleWorkbook } from "../src/linebreak/xlsx-reader";
+import {
+  QA_AI_MIN_SPLIT_SCREENS,
+  resolveQaAiBatchSize,
+  runAiDualStageReview,
+} from "../src/qa/ai-reviewer";
 import { buildQaAppliedPlan } from "../src/qa/fix-plan";
 import { cleanExtraSpacesSafe } from "../src/qa/format-rules";
 import { extractQaBatchItemsFromRichGrid } from "../src/qa/qa-batch-master";
+import {
+  assessSubtitleLineBreakReadiness,
+  pickBestQaTabId,
+} from "../src/qa/readiness";
 import { runSubtitleQaAudit } from "../src/qa/qa-runner";
+import { analyzeAndGroupSheetRows } from "../src/qa/row-grouper";
 import {
   getPinyinStrategyForLang,
   transliterateLineLocal,
@@ -423,10 +436,12 @@ describe("Subtitle QA Engine — Module 4 Char-Mode Regex & Module 5 Pinyin & Mo
     const p2 = report.issues.find((i) => i.ruleId === "ai_part2_translation" && i.rowIndex === 1);
     expect(p2?.title).toContain("句尾漏标点");
 
-    // Verify full 630-row real workbook only consumes 3 merged calls instead of 28 calls!
+    // Verify full ~630-row real workbook uses safe merged dual-stage chunks (instead of 28+ separate 2-stage calls or timeout-prone 220-screen chunks)
     const realFile = path.resolve(process.cwd(), "录屏", "测试稿.xlsx");
     if (fs.existsSync(realFile)) {
       const realWb = await parseXlsxToSubtitleWorkbook(new Uint8Array(fs.readFileSync(realFile)), "测试稿.xlsx");
+      const realSheet = realWb.sheets[realWb.activeSheetName];
+      const expectedBatch = resolveQaAiBatchSize({ combinedMode: true, thinkingLevel: "high" });
       let realCalls = 0;
       const realMock = {
         generateStructuredJson: async () => {
@@ -435,12 +450,14 @@ describe("Subtitle QA Engine — Module 4 Char-Mode Regex & Module 5 Pinyin & Mo
         },
       } as unknown as GeminiPoolClient;
       await runSubtitleQaAudit({
-        sheet: realWb.sheets[realWb.activeSheetName],
+        sheet: realSheet,
         langSpec: resolveLineBreakSpec("ro"),
         options: { runAiPart1LineBreak: true, runAiPart2Translation: true },
         geminiClient: realMock,
       });
-      expect(realCalls).toBeLessThanOrEqual(3);
+      const expectedMaxCalls = Math.ceil(realSheet.rows.length / expectedBatch) + 2;
+      expect(realCalls).toBeGreaterThanOrEqual(4);
+      expect(realCalls).toBeLessThanOrEqual(expectedMaxCalls);
     }
   });
 
@@ -460,6 +477,46 @@ describe("Subtitle QA Engine — Module 4 Char-Mode Regex & Module 5 Pinyin & Mo
     expect(items[0].langCode).toBe("ro");
     expect(items[0].originalUrl).toContain("ORIG_SHEET_ID_111");
     expect(items[0].subtitleUrl).toContain("SUB_SHEET_ID_222");
+
+    // Recommended B-col 原底稿 + C-col 断行稿 layout (both with header and headerless row-1 data)
+    const bcGrid = [
+      [{ text: "名称" }, { text: "原底稿" }, { text: "断行稿" }],
+      [
+        { text: "法语-第40期" },
+        { text: "https://docs.google.com/spreadsheets/d/FR_ORIG_SHEET_001/edit" },
+        { text: "https://docs.google.com/spreadsheets/d/FR_SUB_SHEET_002/edit" },
+      ],
+    ];
+    const bcItems = extractQaBatchItemsFromRichGrid(bcGrid);
+    expect(bcItems.length).toBe(1);
+    expect(bcItems[0].label).toBe("法语-第40期");
+    expect(bcItems[0].langCode).toBe("fr");
+    expect(bcItems[0].originalUrl).toContain("FR_ORIG_SHEET_001");
+    expect(bcItems[0].subtitleUrl).toContain("FR_SUB_SHEET_002");
+
+    // Headerless 3-column sheet starting directly at row 1 (A=name, B=原底稿, C=断行稿)
+    const headerlessGrid = [
+      [
+        { text: "美西语-39期" },
+        { text: "https://docs.google.com/spreadsheets/d/ES_ORIG_SHEET_101/edit" },
+        { text: "https://docs.google.com/spreadsheets/d/ES_SUB_SHEET_102/edit" },
+      ],
+      [
+        { text: "意语-39期" },
+        { text: "" },
+        { text: "https://docs.google.com/spreadsheets/d/IT_SUB_SHEET_202/edit" },
+      ],
+    ];
+    const hlItems = extractQaBatchItemsFromRichGrid(headerlessGrid);
+    expect(hlItems.length).toBe(2);
+    expect(hlItems[0].label).toBe("美西语-39期");
+    expect(hlItems[0].langCode).toBe("es");
+    expect(hlItems[0].originalUrl).toContain("ES_ORIG_SHEET_101");
+    expect(hlItems[0].subtitleUrl).toContain("ES_SUB_SHEET_102");
+    expect(hlItems[1].label).toBe("意语-39期");
+    expect(hlItems[1].langCode).toBe("it");
+    expect(hlItems[1].originalUrl).toBe("");
+    expect(hlItems[1].subtitleUrl).toContain("IT_SUB_SHEET_202");
   });
 
   it("excludes already-fixed issues from error/warn/problems filters and counts only unfixed errors in row statusLabel", async () => {
@@ -506,5 +563,346 @@ describe("Subtitle QA Engine — Module 4 Char-Mode Regex & Module 5 Pinyin & Mo
     expect(p1.highestSeverity).toBe("error");
     expect(p1.issues.some((i) => qaIssueMatchesFilter(i, "error", ""))).toBe(true);
     expect(p1.issues.some((i) => qaIssueMatchesFilter(i, "fixed", ""))).toBe(true);
+  });
+
+  it("adapts QA AI batch size across thinking levels, models, modes, and pool size", () => {
+    expect(
+      resolveQaAiBatchSize({
+        model: "gemini-4-hydrogen",
+        thinkingLevel: "high",
+        combinedMode: true,
+        keyCount: 38,
+      }),
+    ).toBe(60);
+    expect(
+      resolveQaAiBatchSize({
+        model: "gemini-4-hydrogen",
+        thinkingLevel: "xhigh",
+        combinedMode: true,
+        keyCount: 38,
+      }),
+    ).toBe(45);
+    expect(
+      resolveQaAiBatchSize({
+        model: "gemini-4-hydrogen",
+        thinkingLevel: "medium",
+        combinedMode: true,
+        keyCount: 38,
+      }),
+    ).toBe(80);
+    expect(
+      resolveQaAiBatchSize({
+        model: "gemini-4-hydrogen",
+        thinkingLevel: "high",
+        combinedMode: false,
+        keyCount: 38,
+      }),
+    ).toBe(80);
+    // Single free 20-RPD key widens slightly (+20) without exceeding 100
+    expect(
+      resolveQaAiBatchSize({
+        model: "gemini-4-hydrogen",
+        thinkingLevel: "high",
+        combinedMode: true,
+        keyCount: 1,
+        hasAnyPaidKey: false,
+      }),
+    ).toBe(80);
+    expect(resolveQaAiBatchSize({ model: "gemma-4-31b-it", combinedMode: true })).toBe(25);
+    expect(resolveQaAiBatchSize({ providerMode: "openai_compatible" })).toBe(40);
+    expect(resolveQaAiBatchSize({ customBatchSize: 75 })).toBe(75);
+    expect(resolveQaAiBatchSize({ customBatchSize: 500 })).toBe(180);
+  });
+
+  it("auto-splits oversized QA chunks on GeminiBatchTimeoutError and preserves findings order", async () => {
+    const rows = Array.from({ length: 60 }, (_, idx) => ({
+      line: String(idx + 1),
+      role: "Host",
+      cn: `中文句子 ${idx + 1}`,
+      en: `English sentence ${idx + 1}.`,
+      target: `Oración en español número ${idx + 1}.`,
+    }));
+    const sheet = makeSyntheticSheet(rows);
+    const spec = resolveLineBreakSpec("es");
+    const { analyzedRows, groups } = analyzeAndGroupSheetRows(sheet);
+
+    const seenRowCounts: number[] = [];
+    const seenMaxTimeouts: Array<number | undefined> = [];
+    const mockClient = {
+      primaryModel: "gemini-4-hydrogen",
+      activeThinkingLevel: "high",
+      hasCustomFetch: true,
+      keyCount: 5,
+      hasAnyPaidKey: false,
+      configuredBatchSize: 0,
+      recommendedConcurrency: 1,
+      generateStructuredJson: async (
+        input: { userPrompt: string },
+        opts?: { maxConsecutiveTimeouts?: number },
+      ) => {
+        const matches = [...input.userPrompt.matchAll(/row=(\d+)/g)].map((m) => Number(m[1]));
+        seenRowCounts.push(matches.length);
+        seenMaxTimeouts.push(opts?.maxConsecutiveTimeouts);
+        // Simulate timeout whenever a chunk has > 30 screens
+        if (matches.length > 30) {
+          throw new GeminiBatchTimeoutError("simulated timeout", 2);
+        }
+        // Return a finding on the first row of each succeeded half
+        return {
+          part1Findings: [],
+          part2Findings: [
+            {
+              rowIndex: matches[0],
+              smartLineId: String(matches[0] + 1),
+              severity: "warn",
+              category: "missing_punct",
+              reason: `发现于 row ${matches[0]}`,
+              suggestedText: "",
+            },
+          ],
+        };
+      },
+    } as unknown as GeminiPoolClient;
+
+    const issues = await runAiDualStageReview({
+      geminiClient: mockClient,
+      spec,
+      groups,
+      analyzedRows,
+      runPart1: true,
+      runPart2: true,
+      batchSizeOverride: 60,
+    });
+
+    expect(seenRowCounts).toEqual([60, 30, 30]);
+    expect(seenMaxTimeouts[0]).toBe(2);
+    expect(issues.map((i) => i.rowIndex)).toEqual([0, 30]);
+
+    // Verify smallest chunk (<= QA_AI_MIN_SPLIT_SCREENS) omits maxConsecutiveTimeouts for persistent retry
+    let smallChunkMaxTimeouts: number | undefined = 999;
+    await runAiDualStageReview({
+      geminiClient: {
+        ...mockClient,
+        generateStructuredJson: async (_i: unknown, opts?: { maxConsecutiveTimeouts?: number }) => {
+          smallChunkMaxTimeouts = opts?.maxConsecutiveTimeouts;
+          return { part1Findings: [], part2Findings: [] };
+        },
+      } as unknown as GeminiPoolClient,
+      spec,
+      groups: groups.slice(0, QA_AI_MIN_SPLIT_SCREENS),
+      analyzedRows,
+      runPart1: true,
+      runPart2: true,
+      batchSizeOverride: 60,
+    });
+    expect(smallChunkMaxTimeouts).toBeUndefined();
+  });
+
+  it("streams Gemini SSE with includeThoughts, ignores thought text, and falls back to unary on 403 block", async () => {
+    const encoder = new TextEncoder();
+    const seenUrls: string[] = [];
+    const seenBodies: Array<Record<string, unknown>> = [];
+
+    const sseClient = new GeminiPoolClient({
+      apiKeys: ["AIzaSyStreamTestKey00000000000001"],
+      model: "gemini-4-hydrogen",
+      thinkingLevel: "high",
+      rotation: "round_robin",
+      fetchFn: async (url, init) => {
+        seenUrls.push(String(url));
+        seenBodies.push(JSON.parse(String(init?.body || "{}")));
+        const ssePayload = [
+          `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ thought: true, text: "thinking step 1..." }] } }] })}\n\n`,
+          `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: '{"part1Findings":' }] } }] })}\n\n`,
+          `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: '[{"rowIndex":2}]}' }] } }], usageMetadata: { promptTokenCount: 100, thoughtsTokenCount: 50, candidatesTokenCount: 12 } })}\n\n`,
+        ];
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            // Split mid-line across chunks to verify SSE buffering
+            const joined = ssePayload.join("");
+            controller.enqueue(encoder.encode(joined.slice(0, 60)));
+            controller.enqueue(encoder.encode(joined.slice(60, 140)));
+            controller.enqueue(encoder.encode(joined.slice(140)));
+            controller.close();
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream; charset=utf-8" },
+        });
+      },
+    });
+
+    const out = await sseClient.generateStructuredJson<{ part1Findings: Array<{ rowIndex: number }> }>(
+      { systemInstruction: "sys", userPrompt: "audit rows", jsonSchema: { type: "object" } },
+      { preferStream: true },
+    );
+    expect(out.part1Findings).toEqual([{ rowIndex: 2 }]);
+    expect(seenUrls[0]).toContain(":streamGenerateContent?alt=sse");
+    const genCfg = seenBodies[0].generationConfig as { thinkingConfig?: { includeThoughts?: boolean } };
+    expect(genCfg.thinkingConfig?.includeThoughts).toBe(true);
+
+    // Fallback to unary :generateContent when StreamGenerateContent method is blocked with 403
+    const fbUrls: string[] = [];
+    const fallbackClient = new GeminiPoolClient({
+      apiKeys: ["AIzaSyStreamFallbackKey0000000002"],
+      model: "gemini-4-hydrogen",
+      thinkingLevel: "high",
+      rotation: "round_robin",
+      fetchFn: async (url) => {
+        const u = String(url);
+        fbUrls.push(u);
+        if (u.includes(":streamGenerateContent")) {
+          return new Response(
+            JSON.stringify({ error: { message: "method StreamGenerateContent are blocked" } }),
+            { status: 403, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({ candidates: [{ content: { parts: [{ text: '{"ok":true}' }] } }] }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      },
+    });
+    const fbOut = await fallbackClient.generateStructuredJson<{ ok: boolean }>(
+      { systemInstruction: "sys", userPrompt: "audit rows", jsonSchema: { type: "object" } },
+      { preferStream: true },
+    );
+    expect(fbOut).toEqual({ ok: true });
+    expect(fbUrls.length).toBe(2);
+    expect(fbUrls[0]).toContain(":streamGenerateContent");
+    expect(fbUrls[1]).toContain(":generateContent");
+  });
+
+  it("throws GeminiBatchTimeoutError after maxConsecutiveTimeouts instead of draining the whole key pool", async () => {
+    const calledKeys: string[] = [];
+    const timeoutClient = new GeminiPoolClient({
+      apiKeys: [
+        "AIzaSyTimeoutKey0000000000000001",
+        "AIzaSyTimeoutKey0000000000000002",
+        "AIzaSyTimeoutKey0000000000000003",
+        "AIzaSyTimeoutKey0000000000000004",
+      ],
+      model: "gemini-4-hydrogen",
+      rotation: "round_robin",
+      timeoutMs: 30,
+      persistentRetryOnTransient: true,
+      fetchFn: async (_url, init) => {
+        const h = init?.headers as Record<string, string>;
+        calledKeys.push(h["x-goog-api-key"] || "");
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+        });
+      },
+    });
+
+    await expect(
+      timeoutClient.generateStructuredJson(
+        { systemInstruction: "sys", userPrompt: "huge prompt", jsonSchema: { type: "object" } },
+        { maxConsecutiveTimeouts: 2 },
+      ),
+    ).rejects.toBeInstanceOf(GeminiBatchTimeoutError);
+    expect(calledKeys.length).toBe(2);
+  });
+
+  it("defers a key cooled mid-round by another worker when fresher keys remain", async () => {
+    const attemptOrder: string[] = [];
+    let client!: GeminiPoolClient;
+    client = new GeminiPoolClient({
+      apiKeys: [
+        "AIzaSyStampedeKey000000000000001",
+        "AIzaSyStampedeKey000000000000002",
+        "AIzaSyStampedeKey000000000000003",
+      ],
+      model: "gemini-4-hydrogen",
+      rotation: "failover",
+      fetchFn: async (_url, init) => {
+        const h = init?.headers as Record<string, string>;
+        const k = h["x-goog-api-key"] || "";
+        attemptOrder.push(k);
+        if (k.endsWith("001")) {
+          // Simulate a concurrent worker putting key #2 into cooldown AFTER this round already started
+          const internals = client as unknown as { rateLimitedUntil: Map<string, number> };
+          internals.rateLimitedUntil.set("AIzaSyStampedeKey000000000000002", Date.now() + 15_000);
+          return new Response(JSON.stringify({ error: { message: "overloaded" } }), {
+            status: 503,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response(
+          JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify({ key: k }) }] } }] }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      },
+    });
+
+    const res = await client.generateStructuredJson<{ key: string }>({
+      systemInstruction: "sys",
+      userPrompt: "test",
+      jsonSchema: { type: "object" },
+    });
+    expect(res.key).toBe("AIzaSyStampedeKey000000000000003");
+    expect(attemptOrder).toEqual([
+      "AIzaSyStampedeKey000000000000001",
+      "AIzaSyStampedeKey000000000000003",
+    ]);
+  });
+
+  it("picks *_已断行 / 成品 over default #gid=0 raw tabs and detects unbroken raw scripts accurately", () => {
+    const tabs = [
+      { sheetId: 0, title: "印尼语" },
+      { sheetId: 101, title: "印尼语_已断行" },
+      { sheetId: 202, title: "成品" },
+      { sheetId: 303, title: "印尼语_已断行_已检查" },
+    ];
+    // Default #gid=0 pointing at raw source tab should automatically prefer *_已断行
+    expect(pickBestQaTabId(tabs, 0)).toBe(101);
+    // Explicit #gid=202 pointing at 成品 should be honored
+    expect(pickBestQaTabId(tabs, 202)).toBe(202);
+    // When no broken tab exists, honor urlGid
+    expect(pickBestQaTabId([{ sheetId: 0, title: "Script" }, { sheetId: 5, title: "Notes" }], 0)).toBe(0);
+
+    const esSpec = resolveLineBreakSpec("es");
+    // Unbroken raw sheet: 0 '@' and 8 long lines > 49 chars -> must flag as unbroken!
+    const unbrokenSheet = makeSyntheticSheet(
+      Array.from({ length: 12 }, (_, i) => ({
+        line: String(i + 1),
+        role: "Host",
+        target:
+          i < 8
+            ? `Esta es una oración bastante larga número ${i + 1} que supera claramente el límite de una sola línea sin ningún corte.`
+            : `Frase corta ${i + 1}.`,
+      })),
+    );
+    const rawRd = assessSubtitleLineBreakReadiness(unbrokenSheet, esSpec);
+    expect(rawRd.isLikelyUnbroken).toBe(true);
+    expect(rawRd.atRowCount).toBe(0);
+    expect(rawRd.overSingleNoAtCount).toBe(8);
+
+    // Line-broken sheet with '@' marks -> must pass readiness check!
+    const brokenSheet = makeSyntheticSheet(
+      Array.from({ length: 12 }, (_, i) => ({
+        line: String(i + 1),
+        role: "Host",
+        target:
+          i < 8
+            ? `Esta es una oración número ${i + 1}@dividida correctamente en dos líneas.`
+            : `Frase corta ${i + 1}.`,
+      })),
+    );
+    const okRd = assessSubtitleLineBreakReadiness(brokenSheet, esSpec);
+    expect(okRd.isLikelyUnbroken).toBe(false);
+    expect(okRd.atRowCount).toBe(8);
+
+    // Short-lines-only script with 0 '@' -> must NOT false-positive as unbroken!
+    const allShortSheet = makeSyntheticSheet(
+      Array.from({ length: 12 }, (_, i) => ({
+        line: String(i + 1),
+        role: "Host",
+        target: `Hola, frase breve ${i + 1}.`,
+      })),
+    );
+    const shortRd = assessSubtitleLineBreakReadiness(allShortSheet, esSpec);
+    expect(shortRd.isLikelyUnbroken).toBe(false);
   });
 });

@@ -630,6 +630,24 @@ export interface GeminiCallOptions {
   modelOverride?: string;
   /** Optional AbortSignal for instant manual pause/stop during retries or in-flight fetch */
   signal?: AbortSignal;
+  /**
+   * Optional per-call timeout in ms. When streaming SSE is active, this acts as the
+   * idle/stall timeout between incoming chunks (reset on every chunk), while a generous
+   * wall-clock ceiling still allows healthy long-thinking streams to finish.
+   */
+  timeoutMs?: number;
+  /**
+   * Prefer `:streamGenerateContent?alt=sse` (with `includeThoughts: true` when thinking is enabled)
+   * so long reasoning batches emit keepalive chunks instead of sitting silent for 120–180s.
+   * Defaults to `true` on real live Gemini calls (`!fetchFn` and not `"ping"`).
+   */
+  preferStream?: boolean;
+  /**
+   * When set, aborts the retry loop with `GeminiBatchTimeoutError` after this many consecutive
+   * timeouts (or slow `>=105s` gateway 503 stalls) so callers can split an oversized batch
+   * instead of burning through the entire key pool with the same payload.
+   */
+  maxConsecutiveTimeouts?: number;
 }
 
 export interface GeminiClientOptions {
@@ -829,6 +847,16 @@ export class GeminiAbortedError extends Error {
   }
 }
 
+export class GeminiBatchTimeoutError extends Error {
+  readonly consecutiveTimeouts: number;
+
+  constructor(message: string, consecutiveTimeouts: number) {
+    super(message);
+    this.name = "GeminiBatchTimeoutError";
+    this.consecutiveTimeouts = consecutiveTimeouts;
+  }
+}
+
 function sleepInterruptible(ms: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) {
     return Promise.reject(new GeminiAbortedError());
@@ -959,6 +987,11 @@ export class GeminiPoolClient {
 
   get activeThinkingLevel(): GeminiThinkingLevel {
     return this.thinkingLevel;
+  }
+
+  /** User-configured explicit batch size (0 means automatic). */
+  get configuredBatchSize(): number {
+    return this.customBatchSize;
   }
 
   get optimalBatchSize(): number {
@@ -1117,6 +1150,12 @@ export class GeminiPoolClient {
     let dailyQuotaRetryText = "";
     let rpmSuggestedWaitMs = 0;
 
+    const maxConsecutiveTimeouts =
+      callOpts?.maxConsecutiveTimeouts && callOpts.maxConsecutiveTimeouts > 0
+        ? Math.trunc(callOpts.maxConsecutiveTimeouts)
+        : 0;
+    let consecutiveTimeouts = 0;
+
     for (let round = 0; round < maxRounds; round += 1) {
       if (callerSignal?.aborted) {
         throw new GeminiAbortedError();
@@ -1146,19 +1185,37 @@ export class GeminiPoolClient {
 
       const orderedPool = this.buildOrderedPool(baseCandidates, callOpts?.preferAlternateKey);
       let sawTransientRateLimit = false;
+      const roundQueue = [...orderedPool];
+      const deferredInRound = new Set<string>();
+      const totalInRound = orderedPool.length;
+      let attemptIdx = 0;
 
-      for (let keyIdx = 0; keyIdx < orderedPool.length; keyIdx += 1) {
+      while (roundQueue.length > 0) {
         if (callerSignal?.aborted) {
           throw new GeminiAbortedError();
         }
-        const key = orderedPool[keyIdx];
+        const key = roundQueue.shift()!;
         if (this.deadKeys.has(key) && validNotOverLimit.length > 0) continue;
 
+        // Avoid concurrent-worker stampede onto a key another worker just put into cooldown
+        const coolUntil = this.rateLimitedUntil.get(key) ?? 0;
+        const nowTs = Date.now();
+        if (
+          coolUntil > nowTs &&
+          !deferredInRound.has(key) &&
+          roundQueue.some((k) => !this.deadKeys.has(k) && (this.rateLimitedUntil.get(k) ?? 0) <= nowTs)
+        ) {
+          deferredInRound.add(key);
+          roundQueue.push(key);
+          continue;
+        }
+
+        const keyIdx = attemptIdx++;
         this.lastUsedKey = key;
         const explicitTier = this.getExplicitTier(key);
         const t0 = Date.now();
         try {
-          const val = await this.callSingleKey<T>(key, input, targetModel, callerSignal);
+          const val = await this.callSingleKey<T>(key, input, targetModel, callerSignal, callOpts);
           this.rateLimitedUntil.delete(key);
           if (!this.isCustomProvider) {
             recordKeyCallSuccess(key, Date.now() - t0, this.paidUnlimited, explicitTier, targetModel);
@@ -1168,6 +1225,7 @@ export class GeminiPoolClient {
           if (err instanceof GeminiAbortedError || callerSignal?.aborted) {
             throw new GeminiAbortedError();
           }
+          const elapsedMs = Date.now() - t0;
           lastErr = err;
           const msg = err instanceof Error ? err.message : String(err);
           const stMatch = /HTTP\s+(\d{3})/.exec(msg);
@@ -1186,6 +1244,7 @@ export class GeminiPoolClient {
             code === 403 ||
             /API_KEY_INVALID|API key not valid|requires billing/i.test(msg)
           ) {
+            consecutiveTimeouts = 0;
             this.deadKeys.add(key);
             if (!this.isCustomFetch) {
               diagLog.warn(
@@ -1194,6 +1253,7 @@ export class GeminiPoolClient {
               );
             }
           } else if (code === 429) {
+            consecutiveTimeouts = 0;
             const cls429 = classifyGemini429Error(msg);
             if (cls429.isDailyExhausted) {
               sawAnyDailyQuota429 = true;
@@ -1238,11 +1298,14 @@ export class GeminiPoolClient {
             code === 504 ||
             /超时|timeout|aborted|fetch failed|network|socket|ECONNRESET/i.test(msg)
           ) {
-            if (!this.isCustomFetch) {
-              diagLog.warn(
-                "密钥池",
-                `[第 ${round + 1} 轮 · ${keyIdx + 1}/${orderedPool.length}] 密钥 ${maskKeyShort(key)} 触发 ${code === 504 ? "请求超时" : `临时拥堵(${code ?? "NET"})`}，持续切换下一备用密钥重试...`,
-              );
+            const isTimeoutLike =
+              code === 504 ||
+              /超时|timeout/i.test(msg) ||
+              (code === 503 && elapsedMs >= 105000);
+            if (isTimeoutLike) {
+              consecutiveTimeouts += 1;
+            } else {
+              consecutiveTimeouts = 0;
             }
             if (
               this.isCustomProvider ||
@@ -1253,14 +1316,34 @@ export class GeminiPoolClient {
                 this.rateLimitedUntil.set(key, Date.now() + 15000);
               }
             }
+            if (maxConsecutiveTimeouts > 0 && consecutiveTimeouts >= maxConsecutiveTimeouts) {
+              if (!this.isCustomFetch) {
+                diagLog.warn(
+                  "密钥池",
+                  `[第 ${round + 1} 轮 · ${keyIdx + 1}/${totalInRound}] 密钥 ${maskKeyShort(key)} 触发 ${code === 504 ? "请求超时" : `长耗时拥堵(${code ?? "NET"} · ${Math.round(elapsedMs / 1000)}s)`}，已连续超时 ${consecutiveTimeouts} 次，交由上层自动拆半重试...`,
+                );
+              }
+              throw new GeminiBatchTimeoutError(
+                `当前批次连续 ${consecutiveTimeouts} 次请求超时/长耗时中断（${msg.slice(0, 120)}）`,
+                consecutiveTimeouts,
+              );
+            }
+            if (!this.isCustomFetch) {
+              diagLog.warn(
+                "密钥池",
+                `[第 ${round + 1} 轮 · ${keyIdx + 1}/${totalInRound}] 密钥 ${maskKeyShort(key)} 触发 ${code === 504 ? "请求超时" : `临时拥堵(${code ?? "NET"})`}，持续切换下一备用密钥重试...`,
+              );
+            }
             // Brief polite pacing between consecutive 503 probes across a multi-key pool (instant abort on user Stop)
-            if (code === 503 && keyIdx < orderedPool.length - 1) {
+            if (code === 503 && roundQueue.length > 0) {
               const interKeyDelay =
                 this.retryDelayMs !== undefined ? Math.min(this.retryDelayMs, 50) : this.isCustomFetch ? 0 : 1200;
               if (interKeyDelay > 0) {
                 await sleepInterruptible(interKeyDelay, callerSignal);
               }
             }
+          } else {
+            consecutiveTimeouts = 0;
           }
         }
       }
@@ -1797,14 +1880,26 @@ export class GeminiPoolClient {
     input: GeminiCallInput,
     targetModel = this.model,
     callerSignal?: AbortSignal,
+    callOpts?: GeminiCallOptions,
   ): Promise<T> {
     if (callerSignal?.aborted) {
       throw new GeminiAbortedError();
     }
-    const activeTimeoutMs = this.resolveTimeoutMs(targetModel);
+    const baseTimeoutMs = this.resolveTimeoutMs(targetModel);
+    const activeTimeoutMs =
+      callOpts?.timeoutMs && callOpts.timeoutMs > 0
+        ? Math.trunc(callOpts.timeoutMs)
+        : baseTimeoutMs;
     if (this.providerMode === "openai_compatible") {
       return this.callOpenAiCompatible<T>(apiKey, input, targetModel, activeTimeoutMs);
     }
+    const isPing = input.userPrompt === "ping";
+    // Prefer SSE streaming on live Gemini calls so thinking batches emit keepalive chunks
+    // instead of hanging silently past 120–180s gateway/proxy idle timeouts.
+    const preferStream =
+      callOpts?.preferStream !== undefined
+        ? Boolean(callOpts.preferStream) && !isPing
+        : !this.isCustomFetch && !isPing;
     const isVertexKey = apiKey.startsWith("AQ.");
     const nativeMaxTokens = resolveNativeMaxOutputTokens(targetModel);
     const requestedLevel = input.thinkingLevel ?? this.thinkingLevel;
@@ -1814,31 +1909,50 @@ export class GeminiPoolClient {
       input.thinkingBudget,
     );
 
-    const buildBody = (maxTokens: number, thinkingCfg?: Record<string, unknown>) => ({
-      systemInstruction: {
-        parts: [{ text: input.systemInstruction }],
-      },
-      contents: [
-        {
-          role: "user",
-          parts: [{ text: input.userPrompt }],
+    const buildBody = (
+      maxTokens: number,
+      thinkingCfg?: Record<string, unknown>,
+      enableThoughtStream = false,
+    ) => {
+      const effectiveThinking =
+        thinkingCfg && enableThoughtStream && !("includeThoughts" in thinkingCfg)
+          ? { ...thinkingCfg, includeThoughts: true }
+          : thinkingCfg;
+      return {
+        systemInstruction: {
+          parts: [{ text: input.systemInstruction }],
         },
-      ],
-      generationConfig: {
-        temperature: 0.1,
-        maxOutputTokens: maxTokens,
-        responseMimeType: "application/json",
-        responseSchema: input.jsonSchema,
-        ...(thinkingCfg ? { thinkingConfig: thinkingCfg } : {}),
-      },
-    });
+        contents: [
+          {
+            role: "user",
+            parts: [{ text: input.userPrompt }],
+          },
+        ],
+        generationConfig: {
+          temperature: 0.1,
+          maxOutputTokens: maxTokens,
+          responseMimeType: "application/json",
+          responseSchema: input.jsonSchema,
+          ...(effectiveThinking ? { thinkingConfig: effectiveThinking } : {}),
+        },
+      };
+    };
+
+    const toStreamEndpoint = (url: string): string => {
+      const replaced = url.replace(/:generateContent(?=\?|$)/, ":streamGenerateContent");
+      return replaced.includes("?") ? `${replaced}&alt=sse` : `${replaced}?alt=sse`;
+    };
 
     const callEndpointOnce = async (
       endpoint: string,
       headers: Record<string, string>,
       maxTokens: number,
       thinkingCfg: Record<string, unknown> | undefined = primaryThinkingConfig,
-    ) => {
+      useStream = false,
+    ): Promise<
+      | { ok: true; value: T }
+      | { ok: false; status: number; detail: string; fromStream?: boolean }
+    > => {
       const controller =
         typeof AbortController !== "undefined" ? new AbortController() : null;
       const onCallerAbort = () => controller?.abort(new GeminiAbortedError());
@@ -1846,106 +1960,297 @@ export class GeminiPoolClient {
         throw new GeminiAbortedError();
       }
       callerSignal?.addEventListener("abort", onCallerAbort, { once: true });
-      const timer = controller
-        ? setTimeout(
-            () => controller.abort(new Error(`Gemini 请求超时 (${activeTimeoutMs}ms)`)),
-            activeTimeoutMs,
-          )
-        : null;
-      let resp: Response;
+
+      const idleTimeoutMs = activeTimeoutMs;
+      const totalCeilingMs = useStream ? Math.max(activeTimeoutMs * 2, 360000) : activeTimeoutMs;
+      let timedOutReason = "";
+      let idleTimer: ReturnType<typeof setTimeout> | null = null;
+      let totalTimer: ReturnType<typeof setTimeout> | null = null;
+
+      const clearAllTimers = () => {
+        if (idleTimer) {
+          clearTimeout(idleTimer);
+          idleTimer = null;
+        }
+        if (totalTimer) {
+          clearTimeout(totalTimer);
+          totalTimer = null;
+        }
+      };
+
+      const resetIdleTimer = () => {
+        if (!controller) return;
+        if (idleTimer) clearTimeout(idleTimer);
+        idleTimer = setTimeout(() => {
+          timedOutReason = useStream
+            ? `流式响应空闲超时 (${idleTimeoutMs}ms 无新数据)`
+            : `请求超时 (${idleTimeoutMs}ms)`;
+          controller.abort(new Error(`Gemini ${timedOutReason}`));
+        }, idleTimeoutMs);
+      };
+
+      if (controller) {
+        resetIdleTimer();
+        if (useStream) {
+          totalTimer = setTimeout(() => {
+            timedOutReason = `流式请求总耗时超限 (${totalCeilingMs}ms)`;
+            controller.abort(new Error(`Gemini ${timedOutReason}`));
+          }, totalCeilingMs);
+        }
+      }
+
+      const targetUrl = useStream ? toStreamEndpoint(endpoint) : endpoint;
+      const reqHeaders = useStream ? { ...headers, Accept: "text/event-stream" } : headers;
+      let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+
       try {
-        resp = await this.fetchFn(endpoint, {
+        const resp = await this.fetchFn(targetUrl, {
           method: "POST",
-          headers,
-          body: JSON.stringify(buildBody(maxTokens, thinkingCfg)),
+          headers: reqHeaders,
+          body: JSON.stringify(buildBody(maxTokens, thinkingCfg, useStream)),
           ...(controller ? { signal: controller.signal } : {}),
         });
+
+        if (!resp.ok) {
+          const rawErr = await resp.text().catch(() => "");
+          let detail = "";
+          try {
+            const j = JSON.parse(rawErr) as { error?: { message?: string; status?: string } };
+            detail = j.error?.message || j.error?.status || rawErr.slice(0, 180);
+          } catch {
+            detail = rawErr.slice(0, 180);
+          }
+          return { ok: false, status: resp.status, detail, fromStream: useStream };
+        }
+
+        let thoughtText = "";
+        let nonThoughtText = "";
+        let allTextFallback = "";
+        let usageMetadata: RawGeminiUsageMetadata | undefined;
+
+        const contentType = (resp.headers?.get?.("content-type") || "").toLowerCase();
+        const canReadSse = useStream && Boolean(resp.body && typeof resp.body.getReader === "function") && !contentType.includes("application/json");
+
+        if (canReadSse && resp.body) {
+          resetIdleTimer();
+          reader = resp.body.getReader();
+          const decoder = new TextDecoder();
+          let buf = "";
+          const thoughtParts: string[] = [];
+          const nonThoughtParts: string[] = [];
+          const allParts: string[] = [];
+          let inBandErr: { status: number; detail: string } | null = null;
+
+          const consumeSseLine = (rawLine: string) => {
+            const line = rawLine.trim();
+            if (!line.startsWith("data:")) return;
+            const payloadStr = line.slice(5).trim();
+            if (!payloadStr || payloadStr === "[DONE]") return;
+            try {
+              const chunk = JSON.parse(payloadStr) as {
+                error?: { code?: number; message?: string; status?: string };
+                candidates?: Array<{
+                  content?: { parts?: Array<{ text?: string; thought?: boolean }> };
+                }>;
+                usageMetadata?: RawGeminiUsageMetadata;
+              };
+              if (chunk.error) {
+                const errCode = Number(chunk.error.code) || 503;
+                inBandErr = {
+                  status: errCode,
+                  detail: chunk.error.message || chunk.error.status || "流式响应中断",
+                };
+                return;
+              }
+              const parts = chunk.candidates?.[0]?.content?.parts ?? [];
+              for (const p of parts) {
+                const txt = p.text ?? "";
+                if (!txt) continue;
+                allParts.push(txt);
+                if (p.thought) thoughtParts.push(txt);
+                else nonThoughtParts.push(txt);
+              }
+              if (chunk.usageMetadata) {
+                usageMetadata = { ...(usageMetadata ?? {}), ...chunk.usageMetadata };
+              }
+            } catch {
+              // skip non-JSON keepalive comments/metadata
+            }
+          };
+
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            if (value && value.byteLength > 0) {
+              resetIdleTimer();
+              buf += decoder.decode(value, { stream: true });
+              const lines = buf.split(/\r?\n/);
+              buf = lines.pop() ?? "";
+              for (const ln of lines) {
+                consumeSseLine(ln);
+                if (inBandErr) break;
+              }
+              if (inBandErr) break;
+            }
+          }
+          if (!inBandErr) {
+            const tail = buf + decoder.decode();
+            if (tail.trim()) {
+              for (const ln of tail.split(/\r?\n/)) {
+                consumeSseLine(ln);
+                if (inBandErr) break;
+              }
+            }
+          }
+          if (inBandErr) {
+            const errObj = inBandErr as { status: number; detail: string };
+            return { ok: false, status: errObj.status, detail: errObj.detail, fromStream: true };
+          }
+          thoughtText = thoughtParts.join("");
+          nonThoughtText = nonThoughtParts.join("");
+          allTextFallback = allParts.join("");
+        } else {
+          const data = (await resp.json()) as {
+            candidates?: Array<{
+              content?: { parts?: Array<{ text?: string; thought?: boolean }> };
+            }>;
+            usageMetadata?: RawGeminiUsageMetadata;
+          };
+          const parts = data.candidates?.[0]?.content?.parts ?? [];
+          thoughtText = parts
+            .filter((p) => p.thought)
+            .map((p) => p.text ?? "")
+            .join("");
+          nonThoughtText = parts
+            .filter((p) => !p.thought)
+            .map((p) => p.text ?? "")
+            .join("");
+          allTextFallback = parts.map((p) => p.text ?? "").join("");
+          usageMetadata = data.usageMetadata;
+        }
+
+        const rawText = nonThoughtText.trim() ? nonThoughtText : allTextFallback;
+        if (!rawText.trim()) {
+          return {
+            ok: false,
+            status: useStream ? 503 : 500,
+            detail: "Gemini 返回空内容",
+            fromStream: useStream,
+          };
+        }
+        let parsedValue: T;
+        try {
+          parsedValue = JSON.parse(rawText) as T;
+        } catch (parseErr) {
+          if (useStream) {
+            return {
+              ok: false,
+              status: 503,
+              detail: `流式 JSON 片段不完整 (${parseErr instanceof Error ? parseErr.message.slice(0, 80) : "parse error"})`,
+              fromStream: true,
+            };
+          }
+          throw parseErr;
+        }
+        recordGeminiResponseTokens(
+          this.providerMode,
+          targetModel,
+          usageMetadata,
+          input,
+          rawText,
+          thoughtText,
+        );
+        return { ok: true, value: parsedValue };
       } catch (fetchErr) {
         if (callerSignal?.aborted) {
           throw new GeminiAbortedError();
         }
         if (controller?.signal.aborted) {
           return {
-            ok: false as const,
+            ok: false,
             status: 504,
-            detail: `请求超时 (${activeTimeoutMs}ms)`,
+            detail: timedOutReason || `请求超时 (${activeTimeoutMs}ms)`,
+            fromStream: useStream,
           };
+        }
+        if (fetchErr instanceof SyntaxError) {
+          throw fetchErr;
         }
         const errMsg = fetchErr instanceof Error ? fetchErr.message : String(fetchErr);
         return {
-          ok: false as const,
+          ok: false,
           status: 503,
           detail: `网络传输中断 (${errMsg.slice(0, 80)})`,
+          fromStream: useStream,
         };
       } finally {
-        if (timer) clearTimeout(timer);
+        clearAllTimers();
         callerSignal?.removeEventListener("abort", onCallerAbort);
-      }
-
-      if (!resp.ok) {
-        const rawErr = await resp.text().catch(() => "");
-        let detail = "";
-        try {
-          const j = JSON.parse(rawErr) as { error?: { message?: string; status?: string } };
-          detail = j.error?.message || j.error?.status || rawErr.slice(0, 180);
-        } catch {
-          detail = rawErr.slice(0, 180);
+        if (reader) {
+          reader.cancel().catch(() => {});
         }
-        return { ok: false as const, status: resp.status, detail };
       }
-      const data = (await resp.json()) as {
-        candidates?: Array<{
-          content?: { parts?: Array<{ text?: string; thought?: boolean }> };
-        }>;
-        usageMetadata?: RawGeminiUsageMetadata;
-      };
-      const parts = data.candidates?.[0]?.content?.parts ?? [];
-      const thoughtText = parts
-        .filter((p) => p.thought)
-        .map((p) => p.text ?? "")
-        .join("");
-      const nonThoughtText = parts
-        .filter((p) => !p.thought)
-        .map((p) => p.text ?? "")
-        .join("");
-      const rawText = nonThoughtText.trim()
-        ? nonThoughtText
-        : parts.map((p) => p.text ?? "").join("");
-      if (!rawText.trim()) {
-        return { ok: false as const, status: 500, detail: "Gemini 返回空内容" };
-      }
-      const parsedValue = JSON.parse(rawText) as T;
-      recordGeminiResponseTokens(
-        this.providerMode,
-        targetModel,
-        data.usageMetadata,
-        input,
-        rawText,
-        thoughtText,
-      );
-      return { ok: true as const, value: parsedValue };
     };
 
     const callEndpoint = async (endpoint: string, headers: Record<string, string>) => {
-      const first = await callEndpointOnce(endpoint, headers, nativeMaxTokens, primaryThinkingConfig);
+      if (preferStream) {
+        const streamed = await callEndpointOnce(
+          endpoint,
+          headers,
+          nativeMaxTokens,
+          primaryThinkingConfig,
+          true,
+        );
+        if (streamed.ok) return streamed;
+        // Do not double-spend quota on 401/429/503 overload, 504 timeout, or clearly invalid/unbilled keys
+        if (
+          streamed.status === 401 ||
+          streamed.status === 429 ||
+          streamed.status === 503 ||
+          streamed.status === 504 ||
+          (streamed.status === 403 &&
+            /API_KEY_INVALID|API key not valid|requires billing/i.test(streamed.detail || ""))
+        ) {
+          return streamed;
+        }
+        // If streamGenerateContent or includeThoughts is blocked/unsupported (400/403/404/405/501),
+        // seamlessly fall through to standard unary :generateContent below.
+      }
+      const first = await callEndpointOnce(
+        endpoint,
+        headers,
+        nativeMaxTokens,
+        primaryThinkingConfig,
+        false,
+      );
       if (first.ok) return first;
       if (first.status === 400 && primaryThinkingConfig && /thinking/i.test(first.detail || "")) {
         if (primaryThinkingConfig.thinkingLevel === "XHIGH") {
-          const retryHigh = await callEndpointOnce(endpoint, headers, nativeMaxTokens, {
-            thinkingLevel: "HIGH",
-          });
+          const retryHigh = await callEndpointOnce(
+            endpoint,
+            headers,
+            nativeMaxTokens,
+            { thinkingLevel: "HIGH" },
+            false,
+          );
           if (retryHigh.ok) return retryHigh;
         }
-        const retryNoThink = await callEndpointOnce(endpoint, headers, nativeMaxTokens, undefined);
+        const retryNoThink = await callEndpointOnce(
+          endpoint,
+          headers,
+          nativeMaxTokens,
+          undefined,
+          false,
+        );
         if (retryNoThink.ok) return retryNoThink;
       }
       if (
         first.status === 400 &&
         /max_output_tokens|maxOutputTokens|invalid argument|token/i.test(first.detail || "token")
       ) {
-        const fallback16k = await callEndpointOnce(endpoint, headers, 16384, undefined);
+        const fallback16k = await callEndpointOnce(endpoint, headers, 16384, undefined, false);
         if (fallback16k.ok) return fallback16k;
-        const fallback8k = await callEndpointOnce(endpoint, headers, 8192, undefined);
+        const fallback8k = await callEndpointOnce(endpoint, headers, 8192, undefined, false);
         if (fallback8k.ok) return fallback8k;
       }
       return first;

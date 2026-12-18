@@ -1,7 +1,7 @@
 import { sanitizeHttpUrl } from "../google/url-parser";
 import { getActiveLineBreakSpecs, resolveLineBreakSpec } from "../linebreak/presets";
 import { colIndexToLetters } from "../linebreak/xlsx-writer";
-import { QA_AI_SCREENS_PER_BATCH } from "../qa/ai-reviewer";
+import { resolveQaAiBatchSize } from "../qa/ai-reviewer";
 import { resolveQaRegexProfile } from "../qa/regex-profiles";
 import { getPinyinStrategyForLang } from "../qa/transliterator";
 import type { QaOptions } from "../qa/types";
@@ -59,7 +59,7 @@ export function renderQaPanel(container: HTMLElement, actions: QaPanelActions): 
   const modeSwitcherHtml = `
     <div class="segmented-group" role="group" aria-label="字幕检查工作模式" style="inline-size:100%;display:grid;grid-template-columns:1fr 1fr">
       <button type="button" class="seg-option" data-qa-mode="single" aria-pressed="${!isBatch}" ${busy ? "disabled" : ""}>单稿检查</button>
-      <button type="button" class="seg-option" data-qa-mode="batch" aria-pressed="${isBatch}" ${busy ? "disabled" : ""}>总表巡检</button>
+      <button type="button" class="seg-option" data-qa-mode="batch" aria-pressed="${isBatch}" ${busy ? "disabled" : ""}>批量检查</button>
     </div>
   `;
 
@@ -70,13 +70,22 @@ export function renderQaPanel(container: HTMLElement, actions: QaPanelActions): 
         ? `<span class="settings-status-pill pill-info qa-mini-pill">Gemini转写</span>`
         : `<span class="settings-status-pill pill-muted qa-mini-pill">拉丁语无需</span>`;
 
+  const activeQaBatchSize = resolveQaAiBatchSize({
+    model: store.aiProviderMode === "gemini_official" ? store.geminiModel : store.customApiModel,
+    thinkingLevel: store.geminiThinkingLevel,
+    providerMode: store.aiProviderMode,
+    customBatchSize: store.customApiBatchSize,
+    keyCount: store.aiProviderMode === "gemini_official" ? store.geminiSummary.count : store.customApiKeySummary.count,
+    hasAnyPaidKey: store.geminiPaidUnlimited,
+    combinedMode: Boolean(opts.runAiPart1LineBreak && opts.runAiPart2Translation),
+  });
   const estimatedAiCalls =
-    activeSheet && (opts.runAiPart1LineBreak || opts.runAiPart2Translation)
-      ? Math.max(1, Math.ceil(activeSheet.rows.length / QA_AI_SCREENS_PER_BATCH))
+    !isBatch && activeSheet && (opts.runAiPart1LineBreak || opts.runAiPart2Translation)
+      ? Math.max(1, Math.ceil(activeSheet.rows.length / activeQaBatchSize))
       : 0;
   const aiStatusText = aiReady
     ? estimatedAiCalls > 0
-      ? `AI 已就绪 (${getActiveAiSummaryBadge()}) · 本稿预计 ${estimatedAiCalls} 次请求（每 ${QA_AI_SCREENS_PER_BATCH} 屏合并审）`
+      ? `AI 已就绪 (${getActiveAiSummaryBadge()}) · 本稿预计 ${estimatedAiCalls} 次请求（每 ${activeQaBatchSize} 屏 · 流式保活 · 超时自动拆半）`
       : `AI 已就绪 (${getActiveAiSummaryBadge()})`
     : "未配置 AI 密钥（纯规则项可正常离线运行）";
 
@@ -150,11 +159,11 @@ export function renderQaPanel(container: HTMLElement, actions: QaPanelActions): 
     const items = qa.batchItems;
     const pairedCount = items.filter((i) => i.originalUrl).length;
     container.innerHTML = `
-      <aside class="setup-rail" aria-label="供稿总表批量巡检配置">
+      <aside class="setup-rail" aria-label="批量检查配置">
         <section class="rail-section">
           ${modeSwitcherHtml}
           <div class="field-label-row" style="margin-block-start:0.5rem">
-            <h2 class="section-heading">供稿总表导入（D列原定稿 ↔ J列断行稿）</h2>
+            <h2 class="section-heading">放入断行后字幕稿（B列原底稿，C列断行稿）</h2>
           </div>
 
           <div class="rail-form-row rail-form-row-btn">
@@ -163,7 +172,7 @@ export function renderQaPanel(container: HTMLElement, actions: QaPanelActions): 
               id="qa-master-url"
               type="url"
               class="text-input"
-              placeholder="粘贴《新闻报道-供稿》Google 表格链接"
+              placeholder="粘贴批量表格链接（B列原底稿，C列断行稿）"
               value="${esc(qa.masterSheetUrl)}"
               ${busy ? "disabled" : ""}
             />
@@ -173,7 +182,7 @@ export function renderQaPanel(container: HTMLElement, actions: QaPanelActions): 
           <div class="btn-row-equal">
             <button type="button" id="btn-qa-load-master-2" class="btn btn-compact" ${busy ? "disabled" : ""}>
               ${icons.cloudSync}
-              <span>读取供稿总表</span>
+              <span>读取批量表</span>
             </button>
             <label class="btn btn-compact" style="cursor:${busy ? "not-allowed" : "pointer"}">
               ${icons.upload}
@@ -184,8 +193,8 @@ export function renderQaPanel(container: HTMLElement, actions: QaPanelActions): 
 
           ${
             items.length > 0
-              ? `<span class="field-hint">已解析 <strong>${items.length}</strong> 份待检稿（<strong>${pairedCount}</strong> 份已配对 D 列原定稿）</span>`
-              : `<span class="field-hint">自动识别 D 列「可以录音的稿子」与 J 列「剪辑推字幕用的稿子」</span>`
+              ? `<span class="field-hint">已解析 <strong>${items.length}</strong> 份待检查稿（<strong>${pairedCount}</strong> 份已配对原底稿）· 可先点右侧「预览」核对内容</span>`
+              : `<span class="field-hint">B 列放原底稿（可选对比防删字），C 列放断行后字幕稿（也可只放断行稿）</span>`
           }
         </section>
 
@@ -194,14 +203,18 @@ export function renderQaPanel(container: HTMLElement, actions: QaPanelActions): 
         <div class="rail-cta-footer" style="margin-block-start:auto">
           ${
             busy
-              ? `<button type="button" id="btn-qa-pause" class="btn btn-block">⏸ 停止批量巡检</button>`
+              ? qa.busyKind === "checking"
+                ? `<button type="button" id="btn-qa-pause" class="btn btn-block">⏸ 停止批量检查</button>`
+                : qa.busyKind === "writing"
+                  ? `<button type="button" class="btn btn-block" disabled>⏳ 正在写回云端副本...</button>`
+                  : `<button type="button" class="btn btn-block" disabled>⏳ 正在加载表格...</button>`
               : `<button type="button" id="btn-qa-batch-run" class="btn btn-primary btn-block" ${items.length === 0 ? "disabled" : ""}>
                   ${icons.play}
-                  <span>开始批量巡检预览（不改原表）</span>
+                  <span>开始批量检查（不改原表）</span>
                 </button>
                 <button type="button" id="btn-qa-batch-run-write" class="btn btn-block btn-connected" ${items.length === 0 ? "disabled" : ""}>
                   ${icons.cloudSync}
-                  <span>巡检并自动写回 _已检查 副本</span>
+                  <span>检查并自动写回 _已检查 副本</span>
                 </button>`
           }
         </div>
@@ -292,14 +305,14 @@ export function renderQaPanel(container: HTMLElement, actions: QaPanelActions): 
           }
 
           <details class="compact-details" ${qa.originalWorkbook ? "open" : ""}>
-            <summary>绑定原定稿做防删字对比（可选 · 对应总表 D 列）</summary>
+            <summary>绑定原底稿做防删字对比（可选）</summary>
             <div class="rail-form-row rail-form-row-btn" style="margin-block-start:0.4rem">
-              <label class="rail-row-label" for="qa-orig-url">原定稿</label>
+              <label class="rail-row-label" for="qa-orig-url">原底稿</label>
               <input
                 id="qa-orig-url"
                 type="url"
                 class="text-input"
-                placeholder="粘贴断行前原定稿 Google 链接"
+                placeholder="粘贴断行前原底稿 Google 链接"
                 value="${esc(qa.originalSheetUrl)}"
                 ${busy ? "disabled" : ""}
               />
@@ -308,7 +321,7 @@ export function renderQaPanel(container: HTMLElement, actions: QaPanelActions): 
             <div class="btn-row-equal" style="margin-block-start:0.35rem">
               <label class="btn btn-compact" style="cursor:${busy ? "not-allowed" : "pointer"}">
                 ${icons.upload}
-                <span>本地原定稿 .xlsx</span>
+                <span>本地原底稿 .xlsx</span>
                 <input id="qa-orig-file-input" type="file" accept=".xlsx,.csv,.tsv" hidden ${busy ? "disabled" : ""} />
               </label>
               ${
@@ -381,7 +394,11 @@ export function renderQaPanel(container: HTMLElement, actions: QaPanelActions): 
         <div class="rail-cta-footer" style="margin-block-start:auto">
           ${
             busy
-              ? `<button type="button" id="btn-qa-pause" class="btn btn-block">⏸ 停止当前检查</button>`
+              ? qa.busyKind === "checking"
+                ? `<button type="button" id="btn-qa-pause" class="btn btn-block">⏸ 停止当前检查</button>`
+                : qa.busyKind === "writing"
+                  ? `<button type="button" class="btn btn-block" disabled>⏳ 正在写回云端副本...</button>`
+                  : `<button type="button" class="btn btn-block" disabled>⏳ 正在加载表格...</button>`
               : `<button type="button" id="btn-qa-run" class="btn btn-primary btn-block" ${!activeSheet ? "disabled" : ""}>
                   ${icons.play}
                   <span>${qa.report ? "重新执行全面检查" : "开始全面检查"}</span>

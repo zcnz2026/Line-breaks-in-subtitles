@@ -49,7 +49,7 @@ const BASELINE_GROUPS: Array<{ title: string; badge: string; items: RuleToggleDe
     items: [
       { key: "checkNumbers", label: "归并拆行核对数字一致性", desc: "以外文列为锚点比对中/英/外数字（支持缅/阿/印地/泰等本地数字与罗马数字）" },
       { key: "checkDuplicates", label: "归并续行排重（防贴错内容）", desc: "自动合并续行并放行中英文一致的合法重复，精准揪出外文重复但源文不同的错贴" },
-      { key: "checkOriginalDiff", label: "最终稿 vs 原定稿比对", desc: "绑定原定稿（供稿总表 D 列）后，去 @ 归并逐字比对，揪出误删字母/漏标点与串位" },
+      { key: "checkOriginalDiff", label: "最终稿 vs 原底稿比对", desc: "绑定原底稿（断行前原稿 / 批量表 B 列）后，去 @ 归并逐字比对，揪出误删字母/漏标点与串位" },
       { key: "useAiForIntegrityDisambiguation", label: "AI 辅助复判可疑排重与拼写数字", desc: "可选开启：仅对模块 3 检出的可疑项用 Gemini 复判同义/拼写数字，降低误报", tag: "AI" },
     ],
   },

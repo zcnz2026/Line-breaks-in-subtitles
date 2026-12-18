@@ -36,9 +36,12 @@ export type QaIssueFilter = "all" | "problems" | "error" | "warn" | "info" | "fi
 export type TableWrapMode = "nowrap" | "wrap";
 export type TableFontSize = "sm" | "md" | "lg";
 
+export type QaBusyKind = "idle" | "loading" | "checking" | "writing";
+
 export interface QaUiState {
   mode: QaWorkMode;
   viewMode: QaViewMode;
+  busyKind: QaBusyKind;
   sourceSheetUrl: string;
   originalSheetUrl: string;
   outputSheetUrl: string;
@@ -436,6 +439,7 @@ export const store: AppState = {
   qa: {
     mode: initUi.qaMode,
     viewMode: "sheet",
+    busyKind: "idle",
     sourceSheetUrl: initUi.qaSourceUrl,
     originalSheetUrl: initUi.qaOriginalUrl,
     outputSheetUrl: initUi.qaOutputUrl,
